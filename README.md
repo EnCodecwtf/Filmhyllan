@@ -1,13 +1,13 @@
 # Filmhyllan
 
 Android-app för att hålla koll på sin DVD- och Blu-ray-samling. Skanna streckkoden, se direkt om du har filmen,
-få titel, år, omslag och IMDb-länk automatiskt, och markera vilka filmer som är inlagda digitalt.
+få titel, år, omslag och IMDb-länk automatiskt, markera vilka filmer som är rippade till datorn och var på hyllan de står.
 
 ## Flikar
 
-- **Hyllan** – alla filmer som fodral eller lista, sök, filter (digitala, format) och sortering.
+- **Hyllan** – alla filmer som fodral eller lista, sök, filter (att rippa, rippade, format, plats) och sortering. Mätaren "Rippat X av Y" visar vad som är kvar.
 - **Samlingar** – sorteras automatiskt: Disney Klassiker, Pixar, Marvel med flera, filmserier (t.ex. James Bond),
-  regissörer, genrer, årtionden och smarta samlingar (t.ex. "Inte digitaliserade"). Serier visar "Du har 2 av 25"
+  regissörer, genrer, årtionden smarta samlingar (t.ex. 4K) och platser. Serier visar "Du har 2 av 25"
   och vilka filmer som saknas.
 - **Skanna** – den röda knappen. Har du filmen, står den på önskelistan, eller är den ny?
 - **Önskelista** – filmer du vill ha. "Köpt" flyttar dem till hyllan.

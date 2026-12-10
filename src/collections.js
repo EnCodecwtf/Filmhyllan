@@ -16,7 +16,7 @@ const DECADE = (y) => (y ? Math.floor(y / 10) * 10 : null);
 
 export function buildCollections(films) {
   const own = films.filter((f) => !f.wish);
-  const out = { featured: [], series: [], directors: [], genres: [], decades: [], smart: [] };
+  const out = { featured: [], series: [], shelves: [], directors: [], genres: [], decades: [], smart: [] };
 
   for (const b of BRANDS) {
     const list = own.filter(b.test);
@@ -44,13 +44,17 @@ export function buildCollections(films) {
   out.genres = group(own, (f) => f.genres || []).filter((g) => g.films.length >= 2)
     .sort((a, b) => b.films.length - a.films.length).slice(0, 12).map((g) => ({ key: 'g-' + g.id, type: 'genre', title: cap(g.l), sub: 'Genre', films: g.films }));
 
+  const byShelf = new Map();
+  for (const f of own) if (f.shelf) byShelf.set(f.shelf, [...(byShelf.get(f.shelf) || []), f]);
+  out.shelves = [...byShelf.entries()].sort((a, b) => a[0].localeCompare(b[0], 'sv', { numeric: true }))
+    .map(([s, list]) => ({ key: 'p-' + s, type: 'shelf', title: s, sub: 'Plats', films: list }));
+
   const dec = new Map();
   for (const f of own) { const d = DECADE(f.year); if (d) dec.set(d, [...(dec.get(d) || []), f]); }
   out.decades = [...dec.entries()].sort((a, b) => b[0] - a[0]).map(([d, list]) => ({ key: 'y-' + d, type: 'decade', title: `${d}-talet`, sub: 'Årtionde', films: list }));
 
-  const notDig = own.filter((f) => !f.digital), uhd = own.filter((f) => f.format === 'UHD'), br = own.filter((f) => f.format === 'Blu-ray');
+  const uhd = own.filter((f) => f.format === 'UHD'), br = own.filter((f) => f.format === 'Blu-ray');
   const recent = [...own].sort((a, b) => (b.added || 0) - (a.added || 0)).slice(0, 20);
-  if (notDig.length) out.smart.push({ key: 'x-nodig', type: 'smart', title: 'Inte digitaliserade', sub: 'Att lägga in på datorn', films: notDig });
   if (recent.length) out.smart.push({ key: 'x-new', type: 'smart', title: 'Senast tillagda', sub: 'De 20 senaste', films: recent });
   if (uhd.length) out.smart.push({ key: 'x-uhd', type: 'smart', title: '4K Ultra HD', sub: 'Format', films: uhd });
   if (br.length) out.smart.push({ key: 'x-br', type: 'smart', title: 'Blu-ray', sub: 'Format', films: br });

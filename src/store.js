@@ -20,7 +20,8 @@ const ref = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x.id === 'str
 // Exakt de fält som firestore.rules tillåter
 export const clean = (f) => ({
   title: String(f.title).slice(0, 300), year: f.year || null, format: ['DVD', 'Blu-ray', 'UHD'].includes(f.format) ? f.format : 'DVD',
-  eans: (f.eans || []).slice(0, 20), imdb_id: f.imdb_id || null, digital: !!f.digital, wish: !!f.wish,
+  eans: (f.eans || []).slice(0, 20), imdb_id: f.imdb_id || null, ripped: !!f.ripped, wish: !!f.wish,
+  shelf: String(f.shelf || '').trim().slice(0, 40),
   note: String(f.note || '').slice(0, 500), added: f.added || Date.now(),
   wd: f.wd || null, wdAt: f.wdAt || null, otitle: f.otitle ? String(f.otitle).slice(0, 300) : null,
   series: ref(f.series), studios: ref(f.studios), genres: ref(f.genres), directors: ref(f.directors), kinds: ref(f.kinds),

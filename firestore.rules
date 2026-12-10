@@ -7,14 +7,15 @@ service cloud.firestore {
     function optStr(v, n) { return v == null || (v is string && v.size() <= n); }
     function refs(v) { return v is list && v.size() <= 8; }
     function validFilm(d) {
-      return d.keys().hasOnly(['title','year','format','eans','imdb_id','digital','wish','note','added',
+      return d.keys().hasOnly(['title','year','format','eans','imdb_id','ripped','shelf','wish','note','added',
                                'wd','wdAt','otitle','series','studios','genres','directors','kinds'])
         && d.title is string && d.title.size() > 0 && d.title.size() <= 300
         && (d.year == null || (d.year is int && d.year >= 1880 && d.year <= 2100))
         && d.format in ['DVD','Blu-ray','UHD']
         && d.eans is list && d.eans.size() <= 20
         && (d.imdb_id == null || (d.imdb_id is string && d.imdb_id.matches('^tt[0-9]{5,10}$')))
-        && d.digital is bool && d.wish is bool
+        && d.ripped is bool && d.wish is bool
+        && d.shelf is string && d.shelf.size() <= 40
         && d.note is string && d.note.size() <= 500
         && d.added is int
         && (d.wd == null || (d.wd is string && d.wd.matches('^Q[0-9]{1,12}$')))

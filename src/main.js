@@ -20,11 +20,12 @@ const ICON = {
 
 /* ---------- tillstånd ---------- */
 let films = [], byId = new Map(), user = null, pro = false, loaded = false, unsub = null;
-const ui = { tab: 'hylla', q: '', filter: 'all', sort: 'title', view: 'grid', col: null };
+const ui = { tab: 'hylla', q: '', filter: 'all', shelf: '', sort: 'title', view: 'grid', col: null, lastShelf: '' };
 try { Object.assign(ui, JSON.parse(localStorage.getItem('fh.ui') || '{}'), { col: null, q: '' }); } catch { /* inget sparat */ }
-const saveUi = () => { try { localStorage.setItem('fh.ui', JSON.stringify({ filter: ui.filter, sort: ui.sort, view: ui.view })); } catch { /* ok */ } };
+const saveUi = () => { try { localStorage.setItem('fh.ui', JSON.stringify({ filter: ui.filter, shelf: ui.shelf, sort: ui.sort, view: ui.view, lastShelf: ui.lastShelf })); } catch { /* ok */ } };
 const own = () => films.filter((f) => !f.wish);
 const wishes = () => films.filter((f) => f.wish);
+const shelves = () => [...new Set(own().map((f) => f.shelf).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'sv', { numeric: true }));
 
 /* ---------- hjälp ---------- */
 function eanOk(c) {
@@ -45,10 +46,10 @@ const byTitle = (a, b) => norm(a.title).localeCompare(norm(b.title), 'sv');
 function cover(f, cls = '') {
   const t = String(f.title || ''), len = t.length > 26 ? ' t-xl' : t.length > 14 ? ' t-long' : '';
   const band = f.format === 'Blu-ray' ? '<span class="band Blu-ray">Blu-ray</span>' : f.format === 'UHD' ? '<span class="band UHD">4K Ultra HD</span>' : '<span class="dvd">DVD</span>';
-  return `<div class="cv ${cls}${len}${f.wish ? ' wish' : ''}" style="--h:${hue(t)}" aria-hidden="true">${band}<span class="ct">${esc(t)}</span>${f.year ? `<span class="cy">${esc(f.year)}</span>` : ''}${f.digital && !f.wish ? `<span class="dg">${ICON.check}</span>` : ''}</div>`;
+  return `<div class="cv ${cls}${len}${f.wish ? ' wish' : ''}" style="--h:${hue(t)}" aria-hidden="true">${band}<span class="ct">${esc(t)}</span>${f.year ? `<span class="cy">${esc(f.year)}</span>` : ''}${f.ripped && !f.wish ? `<span class="dg" title="Rippad">${ICON.check}</span>` : ''}</div>`;
 }
 const tile = (f) => `<button class="it" data-film="${esc(f.id)}">${cover(f)}<span class="nm">${esc(f.title)}</span>${f.year ? `<span class="yr">${esc(f.year)}</span>` : ''}</button>`;
-const row = (f) => `<li><button class="li" data-film="${esc(f.id)}">${cover(f, 'xs')}<span class="tx"><span class="nm">${esc(f.title)}</span><br><span class="mt">${[f.year, fmt(f.format)].filter(Boolean).map(esc).join(' · ')}</span></span>${f.wish ? '' : `<span class="badge${f.digital ? ' on' : ''}">${f.digital ? 'Digital' : 'Ej digital'}</span>`}</button></li>`;
+const row = (f) => `<li><button class="li" data-film="${esc(f.id)}">${cover(f, 'xs')}<span class="tx"><span class="nm">${esc(f.title)}</span><br><span class="mt">${[f.year, fmt(f.format), f.shelf].filter(Boolean).map(esc).join(' · ')}</span></span>${f.wish ? '' : `<span class="badge${f.ripped ? ' on' : ''}">${f.ripped ? 'Rippad' : 'Att rippa'}</span>`}</button></li>`;
 
 /* ---------- vyer ---------- */
 function render() {
@@ -63,16 +64,19 @@ function render() {
 function viewShelf() {
   const all = own();
   if (loaded && !all.length) return `<div class="hd"><h1>Hyllan</h1></div>${emptyShelf()}`;
-  const dig = all.filter((f) => f.digital).length;
+  const rip = all.filter((f) => f.ripped).length, left = all.length - rip, sh = shelves();
+  if (ui.shelf && !sh.includes(ui.shelf)) ui.shelf = '';
   const nq = norm(ui.q), dq = ui.q.replace(/\D/g, '');
-  let a = all.filter((f) => ui.filter === 'all' || (ui.filter === 'dig' ? f.digital : ui.filter === 'nodig' ? !f.digital : f.format === ui.filter));
-  if (ui.q) a = a.filter((f) => norm(`${f.title} ${f.otitle || ''} ${f.year || ''} ${f.note || ''} ${(f.directors || []).map((d) => d.l).join(' ')}`).includes(nq) || (dq.length >= 4 && (f.eans || []).some((e) => e.includes(dq))));
-  a.sort(ui.sort === 'new' ? (x, y) => (y.added || 0) - (x.added || 0) : ui.sort === 'year' ? (x, y) => (y.year || 0) - (x.year || 0) || byTitle(x, y) : byTitle);
+  let a = all.filter((f) => (ui.filter === 'all' || (ui.filter === 'rip' ? f.ripped : ui.filter === 'torip' ? !f.ripped : f.format === ui.filter)) && (!ui.shelf || f.shelf === ui.shelf));
+  if (ui.q) a = a.filter((f) => norm(`${f.title} ${f.otitle || ''} ${f.year || ''} ${f.shelf || ''} ${f.note || ''} ${(f.directors || []).map((d) => d.l).join(' ')}`).includes(nq) || (dq.length >= 4 && (f.eans || []).some((e) => e.includes(dq))));
+  a.sort(ui.sort === 'shelf' ? (x, y) => String(x.shelf || '~').localeCompare(String(y.shelf || '~'), 'sv', { numeric: true }) || byTitle(x, y) : ui.sort === 'new' ? (x, y) => (y.added || 0) - (x.added || 0) : ui.sort === 'year' ? (x, y) => (y.year || 0) - (x.year || 0) || byTitle(x, y) : byTitle);
   const chip = (k, l) => `<button class="chip" data-filter="${k}" aria-pressed="${ui.filter === k}">${l}</button>`;
-  return `<div class="hd"><div><h1>Hyllan</h1><p class="lead">${loaded ? `<b>${all.length}</b> filmer · <b>${all.length ? Math.round((dig / all.length) * 100) : 0} %</b> digitala${pro ? '' : ` · gratis ${Math.min(all.length, FREE_LIMIT)}/${FREE_LIMIT}`}` : 'Hämtar din samling…'}</p></div></div>
-    <div class="search">${ICON.search}<input class="inp" id="q" type="search" placeholder="Sök titel, regissör, år eller EAN" value="${esc(ui.q)}" autocomplete="off" aria-label="Sök i hyllan"></div>
-    <div class="chips" role="group" aria-label="Filter">${chip('all', 'Alla')}${chip('nodig', 'Ej digitala')}${chip('dig', 'Digitala')}${chip('DVD', 'DVD')}${chip('Blu-ray', 'Blu-ray')}${chip('UHD', '4K')}</div>
-    <div class="tools"><select id="sort" aria-label="Sortera"><option value="title"${ui.sort === 'title' ? ' selected' : ''}>A–Ö</option><option value="new"${ui.sort === 'new' ? ' selected' : ''}>Senast tillagda</option><option value="year"${ui.sort === 'year' ? ' selected' : ''}>Nyast först</option></select>
+  return `<div class="hd"><div><h1>Hyllan</h1><p class="lead">${loaded ? `<b>${all.length}</b> filmer · <b>${left}</b> kvar att rippa${pro ? '' : ` · gratis ${Math.min(all.length, FREE_LIMIT)}/${FREE_LIMIT}`}` : 'Hämtar din samling…'}</p></div></div>
+    ${loaded && all.length ? `<button class="work" data-filter="torip"><span><b>Rippat ${rip} av ${all.length}</b><small>${left ? `${left} ${left === 1 ? 'film' : 'filmer'} kvar att föra över till datorn` : 'Allt är rippat – snyggt jobbat!'}</small></span><span class="prog"><i style="width:${Math.round((rip / all.length) * 100)}%"></i></span></button>` : ''}
+    <div class="search">${ICON.search}<input class="inp" id="q" type="search" placeholder="Sök titel, regissör, plats eller EAN" value="${esc(ui.q)}" autocomplete="off" aria-label="Sök i hyllan"></div>
+    <div class="chips" role="group" aria-label="Filter">${chip('all', 'Alla')}${chip('torip', 'Att rippa')}${chip('rip', 'Rippade')}${chip('DVD', 'DVD')}${chip('Blu-ray', 'Blu-ray')}${chip('UHD', '4K')}</div>
+    <div class="tools"><select id="sort" aria-label="Sortera"><option value="title"${ui.sort === 'title' ? ' selected' : ''}>A–Ö</option><option value="new"${ui.sort === 'new' ? ' selected' : ''}>Senast tillagda</option><option value="year"${ui.sort === 'year' ? ' selected' : ''}>Nyast först</option><option value="shelf"${ui.sort === 'shelf' ? ' selected' : ''}>Plats</option></select>
+      ${sh.length ? `<select id="shelfSel" aria-label="Plats"><option value="">Alla platser</option>${sh.map((s) => `<option${s === ui.shelf ? ' selected' : ''}>${esc(s)}</option>`).join('')}</select>` : ''}
       <span class="seg" role="group" aria-label="Visning"><button data-view="grid" aria-pressed="${ui.view === 'grid'}" aria-label="Fodral">${ICON.grid}</button><button data-view="list" aria-pressed="${ui.view === 'list'}" aria-label="Lista">${ICON.list}</button></span></div>
     ${a.length ? (ui.view === 'grid' ? `<div class="grid">${a.map(tile).join('')}</div>` : `<ul class="list">${a.map(row).join('')}</ul>`)
       : `<div class="note">${ui.q ? `Ingen film matchar "${esc(ui.q)}".` : 'Inga filmer i det här filtret.'}</div>`}
@@ -89,7 +93,7 @@ function viewCollections() {
   const pending = all.filter((f) => !f.wdAt).length;
   const card = (c, feat) => `<button class="col${feat ? ' feat' : ''}" data-col="${esc(c.key)}"><div class="fan">${c.films.slice(0, 3).map((f) => cover(f)).join('')}</div><div><div class="nm">${esc(c.title)}</div><div class="mt">${c.films.length} ${c.films.length === 1 ? 'film' : 'filmer'} · ${esc(c.sub)}</div></div></button>`;
   const sec = (h, list, feat) => (list.length ? `<h2>${h}</h2><div class="cols">${list.map((c) => card(c, feat)).join('')}</div>` : '');
-  const body = sec('Utvalda', C.featured, true) + sec('Filmserier', C.series) + sec('Smarta samlingar', C.smart) + sec('Regissörer', C.directors) + sec('Genrer', C.genres) + sec('Årtionden', C.decades);
+  const body = sec('Utvalda', C.featured, true) + sec('Filmserier', C.series) + sec('Smarta samlingar', C.smart) + sec('Platser', C.shelves) + sec('Regissörer', C.directors) + sec('Genrer', C.genres) + sec('Årtionden', C.decades);
   return `<h1>Samlingar</h1><p class="lead">Sorteras automatiskt – serier, studior, regissörer och genrer.</p>
     ${pending ? `<div class="note">Hämtar filmfakta för ${pending} ${pending === 1 ? 'film' : 'filmer'}. Samlingarna fylls på av sig själva.</div>` : ''}
     ${body || `<div class="empty"><h3>Inga samlingar än</h3><p>Lägg till några filmer så sorteras de automatiskt, till exempel i Disney Klassiker eller James Bond.</p></div>`}`;
@@ -128,7 +132,7 @@ function viewWish() {
 }
 
 function viewMore() {
-  const all = own(), n = all.length || 1, dig = all.filter((f) => f.digital).length;
+  const all = own(), n = all.length || 1, dig = all.filter((f) => f.ripped).length;
   const by = (k) => all.filter((f) => f.format === k).length;
   const bar = (l, v, max) => `<div class="bar"><span>${l}</span><span class="tr"><i style="width:${max ? Math.round((v / max) * 100) : 0}%"></i></span><span class="n">${v}</span></div>`;
   const dec = new Map(); for (const f of all) if (f.year) { const d = Math.floor(f.year / 10) * 10; dec.set(d, (dec.get(d) || 0) + 1); }
@@ -137,10 +141,10 @@ function viewMore() {
   const anon = user?.isAnonymous;
   return `<h1>Mer</h1>
     <div class="card" style="margin-top:16px"><h2>Statistik</h2>
-      <div class="kpis"><div><b>${all.length}</b><small>filmer</small></div><div><b>${dig}</b><small>digitala</small></div><div><b>${wishes().length}</b><small>önskningar</small></div></div>
+      <div class="kpis"><div><b>${all.length}</b><small>filmer</small></div><div><b>${dig}</b><small>rippade</small></div><div><b>${wishes().length}</b><small>önskningar</small></div></div>
       <div class="bars">${bar('DVD', by('DVD'), fmax)}${bar('Blu-ray', by('Blu-ray'), fmax)}${bar('4K UHD', by('UHD'), fmax)}</div>
       ${decs.length ? `<h2 style="font-size:19px;margin:18px 0 8px">Per årtionde</h2><div class="bars">${decs.map(([d, v]) => bar(d + '-tal', v, dmax)).join('')}</div>` : ''}
-      ${all.length ? `<p class="small" style="margin:12px 0 0">${Math.round((dig / n) * 100)} % av samlingen är inlagd digitalt.</p>` : ''}
+      ${all.length ? `<p class="small" style="margin:12px 0 0">${Math.round((dig / n) * 100)} % av samlingen är rippad till datorn.</p>` : ''}
     </div>
     <div class="card"><h2>Ditt konto</h2>
       <p class="lead" id="acctText">${!user ? 'Ansluter…' : anon ? 'Samlingen sparas i telefonen och säkerhetskopieras. Koppla en e-post för att kunna hämta den på en ny telefon.' : 'Inloggad som ' + esc(user.email) + '. Samlingen finns på alla telefoner där du loggar in.'}</p>
@@ -163,24 +167,25 @@ function filmSheet(f) {
   const fact = (k, v) => (v ? `<div class="fact"><dt>${k}</dt><dd>${v}</dd></div>` : '');
   openSheet(`<div class="hero">${cover(f, 'lg')}<div><h3>${esc(f.title)}</h3><p class="sub">${[f.otitle && f.otitle !== f.title ? esc(f.otitle) : '', f.year, fmt(f.format)].filter(Boolean).join(' · ')}</p>
       ${f.wish ? '<p class="sub" style="color:var(--acc2);font-weight:600">På önskelistan</p>' : ''}</div></div>
-    ${f.wish ? '' : `<label class="sw"><span><b>Inlagd digitalt</b><small>Finns på datorn</small></span><input type="checkbox" id="swDig"${f.digital ? ' checked' : ''}></label>`}
-    <dl class="facts">${fact('Regi', link(f.directors, 'd') && `<span class="tags">${link(f.directors, 'd')}</span>`)}${fact('Serie', link(f.series, 's') && `<span class="tags">${link(f.series, 's')}</span>`)}${fact('Genre', (f.genres || []).map((g) => esc(g.l)).join(', '))}${fact('Studio', (f.studios || []).slice(0, 3).map((g) => esc(g.l)).join(', '))}${fact('EAN', (f.eans || []).map(esc).join(', '))}${fact('Anteckning', esc(f.note))}</dl>
+    ${f.wish ? '' : `<label class="sw"><span><b>Rippad till datorn</b><small>${f.ripped ? 'Klar – finns som fil' : 'Kvar att jobba med'}</small></span><input type="checkbox" id="swDig"${f.ripped ? ' checked' : ''}></label>`}
+    <dl class="facts">${fact('Plats', f.shelf ? `<button class="tag" data-shelf="${esc(f.shelf)}">${esc(f.shelf)}</button>` : '')}${fact('Regi', link(f.directors, 'd') && `<span class="tags">${link(f.directors, 'd')}</span>`)}${fact('Serie', link(f.series, 's') && `<span class="tags">${link(f.series, 's')}</span>`)}${fact('Genre', (f.genres || []).map((g) => esc(g.l)).join(', '))}${fact('Studio', (f.studios || []).slice(0, 3).map((g) => esc(g.l)).join(', '))}${fact('EAN', (f.eans || []).map(esc).join(', '))}${fact('Anteckning', esc(f.note))}</dl>
     <div class="row">${f.wish ? `<button class="btn ok" data-bought="${esc(f.id)}">Köpt – flytta till hyllan</button>` : ''}<a class="btn" href="${esc(imdbUrl(f))}" target="_blank" rel="noopener">Öppna på IMDb</a><button class="btn" data-edit="${esc(f.id)}">Redigera</button></div>
     <div class="row" style="margin-top:8px"><button class="btn ghost" data-del="${esc(f.id)}" style="color:var(--warn)">Ta bort</button></div>`);
-  $('#swDig')?.addEventListener('change', (e) => update(f.id, { digital: e.target.checked }));
+  $('#swDig')?.addEventListener('change', (e) => { update(f.id, { ripped: e.target.checked }); e.target.closest('.sw').querySelector('small').textContent = e.target.checked ? 'Klar – finns som fil' : 'Kvar att jobba med'; });
 }
 
 function scanSheet(state) {
   const { ean, f, hit } = state;
   if (f) {
     return openSheet(`<div class="status ${f.wish ? 'no' : 'ok'}">${f.wish ? ICON.no : ICON.ok}${f.wish ? 'Står på din önskelista' : 'Du har den redan'}</div>
-      <div class="hero">${cover(f, 'lg')}<div><h3>${esc(f.title)}</h3><p class="sub">${[f.year, fmt(f.format)].filter(Boolean).map(esc).join(' · ')}</p>${f.wish ? '' : `<p class="sub">${f.digital ? 'Finns digitalt på datorn' : 'Inte inlagd digitalt än'}</p>`}</div></div>
+      <div class="hero">${cover(f, 'lg')}<div><h3>${esc(f.title)}</h3><p class="sub">${[f.year, fmt(f.format)].filter(Boolean).map(esc).join(' · ')}</p>${f.wish ? '' : `${f.shelf ? `<p class="sub" style="color:var(--ink);font-weight:600">Står på: ${esc(f.shelf)}</p>` : ''}<p class="sub">${f.ripped ? 'Rippad till datorn' : 'Inte rippad än'}</p>`}</div></div>
       <div class="row" style="margin-top:14px">${f.wish ? `<button class="btn ok" data-bought="${esc(f.id)}">Köpt – flytta till hyllan</button>` : ''}<button class="btn" data-film="${esc(f.id)}">Visa filmen</button><button class="btn pri" data-act="scan">Skanna nästa</button></div>`);
   }
   if (hit) {
     pendingScan = { ...hit, eans: [ean] };
     return openSheet(`<div class="status no">${ICON.no}Du har inte den här</div>
       <div class="hero">${cover({ ...hit })}<div><h3>${esc(hit.title)}</h3><p class="sub">${[hit.year, fmt(hit.format)].filter(Boolean).map(esc).join(' · ')}</p><p class="small">EAN ${esc(ean)}</p></div></div>
+      ${ui.lastShelf ? `<p class="hint" style="margin-top:10px">Läggs på plats: <b>${esc(ui.lastShelf)}</b> (ändra med "Fel film? Ändra")</p>` : ''}
       <div class="row" style="margin-top:14px"><button class="btn pri" data-act="quickadd">Lägg på hyllan</button><button class="btn" data-act="quickwish">Önskelista</button></div>
       <div class="row" style="margin-top:8px"><button class="btn ghost" data-act="quickedit">Fel film? Ändra</button></div>`);
   }
@@ -200,8 +205,9 @@ function formSheet(f = {}, intro = '') {
       <div class="two"><label class="lbl">År<input class="inp" name="year" value="${esc(f.year || '')}" inputmode="numeric" maxlength="4" autocomplete="off"></label>
         <div class="lbl">Format<div class="segf">${seg('DVD', 'DVD')}${seg('Blu-ray', 'Blu-ray')}${seg('UHD', '4K')}</div></div></div>
       <label class="lbl">EAN-kod<input class="inp" name="eans" value="${esc((f.eans || []).join(', '))}" inputmode="numeric" autocomplete="off" placeholder="Flera utgåvor? Skilj med komma"></label>
-      <label class="lbl">Anteckning<input class="inp" name="note" value="${esc(f.note || '')}" autocomplete="off" placeholder="T.ex. hylla 3, utlånad till …"></label>
-      ${f.wish ? '' : `<label class="sw" style="margin:0"><span><b>Inlagd digitalt</b><small>Finns på datorn</small></span><input type="checkbox" name="digital"${f.digital ? ' checked' : ''}></label>`}
+      ${f.wish ? '' : `<label class="lbl">Plats<input class="inp" name="shelf" list="shelfList" value="${esc(f.id ? f.shelf || '' : ui.lastShelf)}" maxlength="40" autocomplete="off" placeholder="T.ex. Hylla 3 eller Vardagsrummet"><datalist id="shelfList">${shelves().map((s) => `<option value="${esc(s)}">`).join('')}</datalist></label>`}
+      <label class="lbl">Anteckning<input class="inp" name="note" value="${esc(f.note || '')}" autocomplete="off" placeholder="T.ex. utlånad till …"></label>
+      ${f.wish ? '' : `<label class="sw" style="margin:0"><span><b>Rippad till datorn</b><small>Bocka i när filmen finns som fil</small></span><input type="checkbox" name="ripped"${f.ripped ? ' checked' : ''}></label>`}
       <div class="row"><button class="btn pri">${f.id ? 'Spara' : f.wish ? 'Lägg på önskelistan' : 'Lägg på hyllan'}</button></div>
     </form>`);
   const F = $('#fForm');
@@ -234,7 +240,8 @@ async function submitForm(e) {
   const same = norm(title) === norm(draft.title);
   const meta = picked ? { imdb_id: picked.imdb_id, wd: picked.wd, otitle: picked.otitle, wdAt: null } : same ? {} : { imdb_id: null, wd: null, wdAt: null, series: [], studios: [], genres: [], directors: [], kinds: [] };
   const eans = [...new Set(F.eans.value.split(/[,\s]+/).map(eanOk).filter(Boolean))];
-  const f = { ...draft, ...meta, title, year: year || picked?.year || null, format: F.format.value, eans, note: F.note.value.trim(), digital: !!F.digital?.checked };
+  const f = { ...draft, ...meta, title, year: year || picked?.year || null, format: F.format.value, eans, note: F.note.value.trim(), ripped: !!F.ripped?.checked, shelf: F.shelf ? F.shelf.value.trim() : draft.shelf || '' };
+  if (F.shelf) { ui.lastShelf = f.shelf; saveUi(); }
   const saved = await saveFilm(f);
   if (saved) { closeSheet(); toast(draft.id ? 'Sparad' : f.wish ? `"${f.title}" står på önskelistan` : `"${f.title}" står på hyllan`); }
 }
@@ -317,6 +324,7 @@ document.addEventListener('click', async (e) => {
   if (d.tab) return go(d.tab);
   if (t.id === 'tScan' || d.act === 'scan') return scan();
   if (d.filter) { ui.filter = d.filter; saveUi(); return render(); }
+  if (d.shelf) { closeSheet(); ui.tab = 'hylla'; ui.col = null; ui.shelf = d.shelf; ui.filter = 'all'; saveUi(); render(); return scrollTo(0, 0); }
   if (d.view) { ui.view = d.view; saveUi(); return render(); }
   if (d.film) { const f = byId.get(d.film); if (f) filmSheet(f); return; }
   if (d.col) { ui.col = d.col; render(); return scrollTo(0, 0); }
@@ -341,7 +349,7 @@ document.addEventListener('click', async (e) => {
     case 'back': ui.col = null; return render();
     case 'quickadd': case 'quickwish': {
       const p = pendingScan; if (!p) return;
-      const f = await saveFilm({ title: p.title, year: p.year, format: p.format, imdb_id: p.imdb_id, wd: p.wd, eans: p.eans, wish: d.act === 'quickwish' });
+      const f = await saveFilm({ title: p.title, year: p.year, format: p.format, imdb_id: p.imdb_id, wd: p.wd, eans: p.eans, wish: d.act === 'quickwish', shelf: d.act === 'quickwish' ? '' : ui.lastShelf });
       if (f) { closeSheet(); toast(f.wish ? `"${f.title}" står på önskelistan` : `"${f.title}" står på hyllan`, 'Skanna nästa', scan); }
       return;
     }
@@ -360,7 +368,10 @@ document.addEventListener('click', async (e) => {
 document.addEventListener('input', (e) => {
   if (e.target.id === 'q') { ui.q = e.target.value; const ean = eanOk(ui.q); if (ean) { handleEan(ean); } render(); }
 });
-document.addEventListener('change', (e) => { if (e.target.id === 'sort') { ui.sort = e.target.value; saveUi(); render(); } });
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'sort') { ui.sort = e.target.value; saveUi(); render(); }
+  if (e.target.id === 'shelfSel') { ui.shelf = e.target.value; saveUi(); render(); }
+});
 document.addEventListener('submit', async (e) => {
   const F = e.target;
   if (F.id === 'eanForm') { e.preventDefault(); const ean = eanOk(F.ean.value); if (!ean) { $('#eanErr').textContent = 'Det ser inte ut som en giltig streckkod.'; return; } return handleEan(ean); }

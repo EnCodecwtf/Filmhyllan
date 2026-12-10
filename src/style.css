@@ -152,3 +152,6 @@ textarea.inp{min-height:160px;font-size:14px}
 }
 .cv.xs .ct,.cv.xs .cy,.cv.xs .band,.cv.xs .dvd,.empty .cv .ct,.empty .cv .cy{display:none}
 .cv.xs .band.Blu-ray,.cv.xs .band.UHD{display:block;height:12%}
+.work{display:grid;gap:8px;width:100%;margin-top:14px;padding:14px 16px;border-radius:16px;border:1px solid var(--line);background:var(--card);text-align:left;cursor:pointer}
+.work b{display:block;font:700 19px/1.1 "Barlow Condensed",sans-serif}.work small{color:var(--mut);font-size:13px}
+.tools select{max-width:46%}
