@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -23,3 +25,12 @@ jobs:
         with:
           name: filmhyllan-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+      - name: Ge APK:n ett tydligt namn
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk filmhyllan.apk
+      - name: Publicera som release (lätt att ladda ner från telefonen)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="build-${{ github.run_number }}"
+          gh release create "$TAG" filmhyllan.apk --title "Filmhyllan testversion ${{ github.run_number }}" \
+            --notes "Testversion byggd från ${GITHUB_SHA::7}. Installera filmhyllan.apk på telefonen." --latest
