@@ -1,41 +1,67 @@
-// Wikidata: fri filmdata (CC0, får användas kommersiellt). Anropas direkt från telefonen.
-// Alla anrop går i en kö med paus emellan, så vi inte överbelastar Wikidata.
-const API = 'https://www.wikidata.org/w/api.php?origin=*&format=json&';
+// Filminfo från fria källor som får användas kommersiellt:
+//  - Wikidata (CC0): titel, år, IMDb-id, skådespelare, regi, manus, musik, språk, land, längd, serie, studio, genre
+//  - Wikipedia (CC BY-SA 4.0, kräver källhänvisning): handling
+// I appen går anropen via Androids egen nätverksfunktion (inga webbläsarspärrar).
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
+
+const WD = 'https://www.wikidata.org/w/api.php';
+const UA = 'Filmhyllan/0.3 (Android film collection app)';
 let chain = Promise.resolve(), pauseUntil = 0;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function call(params) {
+async function http(url) {
+  if (Capacitor.isNativePlatform()) {
+    const r = await CapacitorHttp.get({ url, headers: { 'User-Agent': UA, Accept: 'application/json' }, responseType: 'json' });
+    return { status: r.status, data: typeof r.data === 'string' ? JSON.parse(r.data) : r.data };
+  }
+  const r = await fetch(url);
+  return { status: r.status, data: r.ok ? await r.json() : null };
+}
+// Alla anrop i kö med kort paus, så vi är snälla mot Wikimedias servrar
+function get(base, params) {
   const run = async () => {
     const wait = pauseUntil - Date.now(); if (wait > 0) await sleep(wait);
-    const r = await fetch(API + new URLSearchParams(params));
-    if (r.status === 429) { pauseUntil = Date.now() + 30000; throw new Error('rate'); }
-    if (!r.ok) throw new Error('http ' + r.status);
-    await sleep(200);
-    return r.json();
+    const { status, data } = await http(base + '?' + new URLSearchParams({ origin: '*', format: 'json', ...params }));
+    if (status === 429) { pauseUntil = Date.now() + 20000; throw Object.assign(new Error('Wikidata ber oss vänta en stund'), { retry: true }); }
+    if (status !== 200 || !data) throw Object.assign(new Error('Fick inget svar (' + status + ')'), { retry: true });
+    await sleep(120);
+    return data;
   };
   const p = chain.then(run, run);
   chain = p.catch(() => {});
   return p;
 }
+const wd = (params) => get(WD, params);
 
-const ids = (e, p) => (e?.claims?.[p] || []).map((c) => c.mainsnak?.datavalue?.value?.id).filter(Boolean);
-const str = (e, p) => (e?.claims?.[p] || []).map((c) => c.mainsnak?.datavalue?.value).find((v) => typeof v === 'string');
-const years = (e) => (e?.claims?.P577 || []).map((c) => +String(c.mainsnak?.datavalue?.value?.time || '').slice(1, 5)).filter((y) => y > 1880);
+const claims = (e, p) => (e?.claims?.[p] || []).map((c) => c.mainsnak?.datavalue?.value).filter((v) => v != null);
+const ids = (e, p) => claims(e, p).map((v) => v.id).filter(Boolean);
+const str = (e, p) => claims(e, p).find((v) => typeof v === 'string');
+const years = (e) => claims(e, 'P577').map((v) => +String(v.time || '').slice(1, 5)).filter((y) => y > 1880);
 const label = (e, fb = '') => e?.labels?.sv?.value || e?.labels?.mul?.value || e?.labels?.en?.value || fb;
 
 async function entities(list, props = 'labels|descriptions|claims') {
   const out = {};
   for (let i = 0; i < list.length; i += 50) {
-    const d = await call({ action: 'wbgetentities', ids: list.slice(i, i + 50).join('|'), props, languages: 'sv|en|mul' });
+    const d = await wd({ action: 'wbgetentities', ids: list.slice(i, i + 50).join('|'), props, languages: 'sv|en|mul', sitefilter: 'svwiki|enwiki' });
     Object.assign(out, d.entities || {});
   }
   return out;
 }
 
-// Förslag medan man skriver en titel. Bara poster med IMDb-id räknas som filmer.
+// "https://www.imdb.com/title/tt1074638/?ref_=..." -> "tt1074638"
+export const imdbFrom = (s) => (String(s || '').match(/tt\d{5,10}/) || [null])[0];
+
+// Förslag medan man skriver en titel (eller klistrar in en IMDb-länk)
 export async function searchTitle(q, year) {
-  const d = await call({ action: 'wbsearchentities', search: q, language: 'sv', uselang: 'sv', type: 'item', limit: '15' });
-  const list = (d.search || []).map((x) => x.id);
+  const tt = imdbFrom(q);
+  let list;
+  if (tt) {
+    const id = await findByImdb(tt);
+    list = id ? [id] : [];
+  } else {
+    const d = await wd({ action: 'wbsearchentities', search: q, language: 'sv', uselang: 'sv', type: 'item', limit: '15' });
+    list = (d.search || []).map((x) => x.id);
+  }
   if (!list.length) return [];
   const E = await entities(list);
   const out = [];
@@ -50,37 +76,65 @@ export async function searchTitle(q, year) {
 }
 
 async function findByImdb(imdb) {
-  const d = await call({ action: 'query', list: 'search', srsearch: `haswbstatement:P345=${imdb}`, srlimit: '1' });
+  const d = await wd({ action: 'query', list: 'search', srsearch: `haswbstatement:P345=${imdb}`, srlimit: '1' });
   return d.query?.search?.[0]?.title || null;
 }
 
-// Hämtar fakta som används till de automatiska samlingarna: serie, studio, genre, regissör, typ.
+// All filminfo. Returnerar { found:false } om filmen inte gick att hitta.
 export async function enrich(f) {
-  let wd = f.wd || (f.imdb_id ? await findByImdb(f.imdb_id) : null);
-  if (!wd) {
-    // Ingen IMDb-koppling: ta bara en träff som stämmer exakt på titel (och år om det finns)
-    const c = (await searchTitle(f.title, f.year)).find((x) => norm(x.title) === norm(f.title) && (!f.year || !x.year || x.year === f.year));
-    if (!c) return { wdAt: Date.now() };
-    wd = c.wd;
+  let id = f.wd || (f.imdb_id ? await findByImdb(f.imdb_id) : null);
+  if (!id) {
+    const c = (await searchTitle(f.title, f.year)).find((x) => norm(x.title) === norm(f.title) || norm(x.otitle) === norm(f.title));
+    if (!c) return { found: false };
+    id = c.wd;
   }
-  const e = (await entities([wd]))[wd];
-  if (!e) return { wdAt: Date.now() };
-  const want = { series: ids(e, 'P179'), studios: ids(e, 'P272'), genres: ids(e, 'P136').slice(0, 6), directors: ids(e, 'P57').slice(0, 4), kinds: ids(e, 'P31').slice(0, 4) };
+  const e = (await entities([id], 'labels|claims|sitelinks'))[id];
+  if (!e) return { found: false };
+  const want = {
+    series: ids(e, 'P179'), studios: ids(e, 'P272').slice(0, 4), genres: ids(e, 'P136').slice(0, 6), directors: ids(e, 'P57').slice(0, 4),
+    kinds: ids(e, 'P31').slice(0, 4), cast: ids(e, 'P161').slice(0, 10), writers: ids(e, 'P58').slice(0, 4), composers: ids(e, 'P86').slice(0, 3),
+    langs: ids(e, 'P364').slice(0, 3), countries: ids(e, 'P495').slice(0, 3),
+  };
   const L = await entities([...new Set(Object.values(want).flat())], 'labels');
-  const map = (a) => a.map((id) => ({ id, l: label(L[id], '') })).filter((x) => x.l);
+  const map = (a) => a.map((x) => ({ id: x, l: label(L[x], '') })).filter((x) => x.l);
   const y = years(e), imdb = str(e, 'P345');
+  const mins = claims(e, 'P2047').map((v) => Math.round(+v.amount)).find((n) => n > 0 && n < 1000) || null;
+  const sv = e.labels?.sv?.value, en = e.labels?.en?.value;
   return {
-    wd, wdAt: Date.now(),
-    otitle: e.labels?.en?.value && e.labels.en.value !== f.title ? e.labels.en.value : null,
-    imdb_id: f.imdb_id || (/^tt\d+$/.test(imdb || '') ? imdb : null),
-    year: f.year || (y.length ? Math.min(...y) : null),
-    series: map(want.series), studios: map(want.studios), genres: map(want.genres), directors: map(want.directors), kinds: map(want.kinds),
+    found: true, wd: id,
+    title: sv || f.title, otitle: en && en !== (sv || f.title) ? en : null,
+    imdb_id: /^tt\d+$/.test(imdb || '') ? imdb : f.imdb_id || null,
+    year: f.year || (y.length ? Math.min(...y) : null), runtime: mins,
+    wiki: { sv: e.sitelinks?.svwiki?.title || null, en: e.sitelinks?.enwiki?.title || null },
+    ...Object.fromEntries(Object.entries(want).map(([k, v]) => [k, map(v)])),
   };
 }
 
-// Alla filmer som har ett visst påstående, t.ex. alla filmer i en serie. Används för "Saknas i samlingen".
+// Handlingen från Wikipedia: svenska "Handling" i första hand, annars engelska "Plot", annars ingressen.
+const plotCache = new Map();
+export async function plot(f) {
+  const key = f.wd || f.id;
+  if (plotCache.has(key)) return plotCache.get(key);
+  try { const c = JSON.parse(localStorage.getItem('fh.plot.' + key) || 'null'); if (c) { plotCache.set(key, c); return c; } } catch { /* ok */ }
+  let res = null;
+  for (const [lang, head] of [['sv', 'Handling'], ['en', 'Plot']]) {
+    const title = f.wiki?.[lang]; if (!title) continue;
+    const d = await get(`https://${lang}.wikipedia.org/w/api.php`, { action: 'query', prop: 'extracts', explaintext: '1', redirects: '1', titles: title });
+    const txt = Object.values(d.query?.pages || {})[0]?.extract || '';
+    const m = txt.match(new RegExp('==\\s*(?:' + head + '|Synopsis|Story)\\s*==\\s*\\n+([\\s\\S]*?)(?=\\n==[^=]|$)', 'i'));
+    const intro = txt.split(/\n==/)[0].trim();
+    const body = (m ? m[1] : '').trim();
+    if (body || intro) { res = { text: (body || intro).slice(0, 2500), isPlot: !!body, lang, title, url: `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}` }; if (body || lang === 'en') break; }
+  }
+  res = res || { text: '', lang: null };
+  plotCache.set(key, res);
+  try { localStorage.setItem('fh.plot.' + key, JSON.stringify(res)); } catch { /* fullt */ }
+  return res;
+}
+
+// Alla filmer med ett visst påstående, t.ex. alla filmer i en serie ("Saknas i samlingen")
 export async function members(statements) {
-  const d = await call({ action: 'query', list: 'search', srsearch: statements.map((s) => 'haswbstatement:' + s).join(' '), srlimit: '100' });
+  const d = await wd({ action: 'query', list: 'search', srsearch: statements.map((s) => 'haswbstatement:' + s).join(' '), srlimit: '100' });
   const list = (d.query?.search || []).map((x) => x.title);
   if (!list.length) return [];
   const E = await entities(list);

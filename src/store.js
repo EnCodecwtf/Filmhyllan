@@ -18,7 +18,7 @@ if (configured && import.meta.env.VITE_EMULATOR === '1') {
   connectFirestoreEmulator(fs, '127.0.0.1', 8080);
 }
 
-const ref = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x.id === 'string' && typeof x.l === 'string').slice(0, 8).map((x) => ({ id: x.id.slice(0, 20), l: x.l.slice(0, 120) })) : []);
+const ref = (v, n = 8) => (Array.isArray(v) ? v.filter((x) => x && typeof x.id === 'string' && typeof x.l === 'string').slice(0, n).map((x) => ({ id: x.id.slice(0, 20), l: x.l.slice(0, 120) })) : []);
 // Exakt de fält som firestore.rules tillåter
 export const clean = (f) => ({
   title: String(f.title).slice(0, 300), year: f.year || null, format: ['DVD', 'Blu-ray', 'UHD'].includes(f.format) ? f.format : 'DVD',
@@ -27,6 +27,9 @@ export const clean = (f) => ({
   note: String(f.note || '').slice(0, 500), added: f.added || Date.now(),
   wd: f.wd || null, wdAt: f.wdAt || null, otitle: f.otitle ? String(f.otitle).slice(0, 300) : null,
   series: ref(f.series), studios: ref(f.studios), genres: ref(f.genres), directors: ref(f.directors), kinds: ref(f.kinds),
+  cast: ref(f.cast, 10), writers: ref(f.writers), composers: ref(f.composers), langs: ref(f.langs), countries: ref(f.countries),
+  runtime: Number.isInteger(f.runtime) && f.runtime > 0 && f.runtime < 1000 ? f.runtime : null,
+  wiki: { sv: f.wiki?.sv ? String(f.wiki.sv).slice(0, 200) : null, en: f.wiki?.en ? String(f.wiki.en).slice(0, 200) : null },
 });
 
 let uid = null;

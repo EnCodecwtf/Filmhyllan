@@ -60,7 +60,7 @@ h2{font:700 24px/1.1 "Barlow Condensed",sans-serif;margin:28px 0 10px}
 .cv .dg{position:absolute;right:6%;bottom:5%;width:1.25em;height:1.25em;border-radius:50%;background:#3ddc97;display:grid;place-items:center;box-shadow:0 1px 4px rgb(0 0 0/.4)}
 .cv .dg svg{width:62%;height:62%;color:#062016}
 .cv.wish{filter:saturate(.35) brightness(.9);outline:2px dashed var(--mut);outline-offset:-2px}
-.grid .cv{font-size:clamp(15px,4.6vw,21px)}.cv.lg{font-size:30px;width:150px;flex:none}.cv.xs{font-size:9px;width:46px;flex:none;padding:8%}
+.grid .cv{font-size:clamp(15px,4.6vw,21px)}.cv.lg{font-size:26px;width:150px;flex:none}.cv.lg .ct{hyphens:manual}.cv.xs{font-size:9px;width:46px;flex:none;padding:8%}
 .cv.t-long .ct{font-size:.8em}.cv.t-xl .ct{font-size:.66em}
 
 /* lista */
@@ -155,3 +155,8 @@ textarea.inp{min-height:160px;font-size:14px}
 .work{display:grid;gap:8px;width:100%;margin-top:14px;padding:14px 16px;border-radius:16px;border:1px solid var(--line);background:var(--card);text-align:left;cursor:pointer}
 .work b{display:block;font:700 19px/1.1 "Barlow Condensed",sans-serif}.work small{color:var(--mut);font-size:13px}
 .tools select{max-width:46%}
+.ph{font:700 19px/1.1 "Barlow Condensed",sans-serif;margin:16px 0 6px}
+.plot{font-size:15px;line-height:1.6;margin:0 0 6px;white-space:pre-line}.plot.mut{color:var(--mut)}
+.plot.clamp{display:-webkit-box;-webkit-line-clamp:7;-webkit-box-orient:vertical;overflow:hidden}
+.more{border:0;background:none;color:var(--acc);font-weight:700;padding:4px 0;min-height:36px;cursor:pointer}
+.note .btn{margin-left:6px}

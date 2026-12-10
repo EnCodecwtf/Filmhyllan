@@ -29,6 +29,13 @@ få titel, år, omslag och IMDb-länk automatiskt, markera vilka filmer som är 
 - Alla får ett anonymt konto direkt. Den som vill kunna byta telefon kopplar en e-post.
 - Data: `users/{uid}/films/{id}` (bara ägaren), `catalog/{ean}` (gemensam, man kan skapa men inte ändra), `pro/{uid}` (fullversion, sätts bara från konsolen/servern).
 
+## Filminfo (automatiskt, helt gratis)
+
+När en film läggs till – med titel, vald titel i listan eller bara en inklistrad IMDb-länk – hämtas automatiskt:
+svensk titel, originaltitel, år, längd, regi, skådespelare, manus, musik, språk, land, genre, serie och studio
+från **Wikidata** (CC0), och **handlingen** från svenska Wikipedia (engelska om svensk saknas, CC BY-SA 4.0 med källhänvisning).
+Hittas inget visas en uppmaning att klistra in IMDb-länken. Vid nätfel finns en "Försök igen"-knapp.
+
 ## Så funkar uppslagningen (helt gratis)
 
 1. Appen kollar först din egen samling: har du filmen syns det direkt.
