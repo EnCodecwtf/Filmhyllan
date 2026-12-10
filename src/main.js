@@ -193,7 +193,7 @@ function filmSheet(f, refresh) {
     ${f.wish ? '' : `<label class="sw"><span><b>Rippad till datorn</b><small>${f.ripped ? 'Klar – finns som fil' : 'Kvar att jobba med'}</small></span><input type="checkbox" id="swDig"${f.ripped ? ' checked' : ''}></label>`}
     <dl class="facts">${fact('Regi', (f.directors || []).length && `<span class="tags">${tags(f.directors, 'd')}</span>`)}${fact('Skådespelare', list(f.cast))}${fact('Manus', list(f.writers))}${fact('Musik', list(f.composers))}${fact('Språk', list(f.langs))}${fact('Land', list(f.countries))}${fact('Serie', (f.series || []).length && `<span class="tags">${tags(f.series, 's')}</span>`)}${fact('Studio', list((f.studios || []).slice(0, 3)))}${fact('Plats', f.shelf ? `<button class="tag" data-shelf="${esc(f.shelf)}">${esc(f.shelf)}</button>` : '')}${fact('EAN', (f.eans || []).map(esc).join(', '))}${fact('Anteckning', esc(f.note))}</dl>
     <div class="row">${f.wish ? `<button class="btn ok" data-bought="${esc(f.id)}">Köpt – flytta till hyllan</button>` : ''}<a class="btn" href="${esc(imdbUrl(f))}" target="_blank" rel="noopener">Öppna på IMDb</a><button class="btn" data-edit="${esc(f.id)}">Redigera</button></div>
-    <div class="row" style="margin-top:8px"><button class="btn" data-photo="${esc(f.id)}">${f.cover ? 'Byt omslagsbild' : 'Fotografera framsidan'}</button>${f.cover ? `<button class="btn ghost" data-nophoto="${esc(f.id)}">Ta bort bilden</button>` : ''}</div>
+    <div class="row" style="margin-top:8px"><button class="btn" data-photo="${esc(f.id)}">${f.cover ? 'Byt omslagsbild' : 'Fotografera framsidan'}</button><button class="btn ghost" data-photo="${esc(f.id)}" data-gallery="1">Från galleriet</button>${f.cover ? `<button class="btn ghost" data-nophoto="${esc(f.id)}">Ta bort bilden</button>` : ''}</div>
     <div class="row" style="margin-top:8px"><button class="btn ghost" data-del="${esc(f.id)}" style="color:var(--warn)">Ta bort</button></div>`;
   if (refresh) { const y = sheet.scrollTop; $('#sheetBody').innerHTML = html; sheet.scrollTop = y; } else openSheet(html);
   $('#swDig')?.addEventListener('change', (e) => { update(f.id, { ripped: e.target.checked }); e.target.closest('.sw').querySelector('small').textContent = e.target.checked ? 'Klar – finns som fil' : 'Kvar att jobba med'; });
@@ -262,7 +262,7 @@ function formSheet(f = {}, intro = '') {
   const seg = (v, l) => `<label><input type="radio" name="format" value="${v}"${(f.format || 'DVD') === v ? ' checked' : ''}>${l}</label>`;
   openSheet(`<h3>${f.id ? 'Redigera' : f.wish ? 'Lägg till önskan' : 'Lägg till film'}</h3>${intro ? `<p class="sub">${esc(intro)}</p>` : ''}
     <form class="fm" id="fForm" style="margin-top:14px">
-      <div class="cvpick"><div id="cvPrev">${f.cover ? `<img src="${f.cover}" alt="Omslag">` : ''}</div><div><button type="button" class="btn sm" data-act="formphoto">${f.cover ? 'Fotografera igen' : 'Fotografera fodralet'}</button><small>${f.id ? 'Blir omslaget i din samling.' : 'Framsidan och gärna baksidan. Appen beskär bilden, läser titel och streckkod och hittar filmen.'}</small></div></div>
+      <div class="cvpick"><div id="cvPrev">${f.cover ? `<img src="${f.cover}" alt="Omslag">` : ''}</div><div><span class="row" style="gap:8px;margin:0"><button type="button" class="btn sm" data-act="formphoto">${f.cover ? 'Fotografera igen' : 'Fotografera framsidan'}</button><button type="button" class="btn sm ghost" data-act="formphoto" data-gallery="1">Från galleriet</button></span><small>${f.id ? 'Blir omslaget i din samling.' : 'Dra i hörnen så att bara omslaget kommer med. Appen läser titeln och hittar filmen.'}</small></div></div>
       <label class="lbl">Titel<input class="inp" name="title" value="${esc(/^tt\d+$/.test(f.title || '') ? '' : f.title || '')}" autocomplete="off" placeholder="Skriv titeln och välj rätt film i listan"></label>
       <div class="sugs" id="sug"></div><p class="hint" id="dupe" hidden></p>
       <div class="two"><label class="lbl">År<input class="inp" name="year" value="${esc(f.year || '')}" inputmode="numeric" maxlength="4" autocomplete="off"></label>
@@ -460,17 +460,17 @@ document.addEventListener('click', async (e) => {
   if (d.goto) { closeSheet(); const key = d.goto, c = findCol(key) || findCol(key.replace(/^s-/, 's-')); if (!c) return toast('Samlingen behöver minst två filmer'); ui.tab = 'samlingar'; ui.col = c.key; render(); return scrollTo(0, 0); }
   if (d.edit) { const f = byId.get(d.edit); if (f) formSheet(f); return; }
   if (d.photo) {
-    let r; try { r = await takeCover(); } catch (err) { return toast('Kunde inte ta bilden: ' + (err?.message || err)); }
+    let r; try { r = await takeCover(!!d.gallery); } catch (err) { return toast('Kunde inte ta bilden: ' + (err?.message || err)); }
     if (!r) return;
-    if (!r.img) return toast('Hittade ingen framsida på bilderna – fotografera framsidan');
+    if (!r.img) return toast('Det där ser ut som baksidan (streckkod) – fotografera framsidan');
     update(d.photo, { cover: r.img }); const f = byId.get(d.photo); if (f && sheetFilm === f.id) filmSheet(f, true);
     return toast('Omslagsbilden är sparad');
   }
   if (d.nophoto) { update(d.nophoto, { cover: null }); const f = byId.get(d.nophoto); if (f && sheetFilm === f.id) filmSheet(f, true); return; }
   if (d.act === 'formphoto') {
-    let r; try { r = await takeCover(); } catch (err) { return toast('Kunde inte ta bilden: ' + (err?.message || err)); }
+    let r; try { r = await takeCover(!!d.gallery); } catch (err) { return toast('Kunde inte ta bilden: ' + (err?.message || err)); }
     const F = $('#fForm'); if (!r || !F) return;
-    if (r.img) { draft = { ...draft, cover: r.img }; $('#cvPrev').innerHTML = `<img src="${r.img}" alt="Omslag">`; t.textContent = 'Fotografera igen'; }
+    if (r.img) { draft = { ...draft, cover: r.img }; $('#cvPrev').innerHTML = `<img src="${r.img}" alt="Omslag">`; $('[data-act=formphoto]:not([data-gallery])').textContent = 'Fotografera igen'; }
     const codes = (r.eans || []).map(eanOk).filter(Boolean);
     if (codes.length) {
       F.eans.value = [...new Set([...F.eans.value.split(/[,\s]+/).filter(Boolean), ...codes])].join(', ');

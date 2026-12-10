@@ -4,17 +4,20 @@
 import { Capacitor } from '@capacitor/core';
 import { Camera, CameraResultType, CameraSource } from '@capacitor/camera';
 import { TextRecognition } from '@capacitor-mlkit/text-recognition';
-import { DocumentScanner } from '@capacitor-mlkit/document-scanner';
 import { BarcodeScanner, BarcodeFormat } from '@capacitor-mlkit/barcode-scanning';
 
 const W = 300, H = 422; // DVD-fodralets proportioner, räcker för skarpa omslag i appen
 
-async function pickNative() {
-  const p = await Camera.getPhoto({
-    quality: 90, width: 1600, correctOrientation: true, resultType: CameraResultType.Uri, source: CameraSource.Prompt,
-    promptLabelHeader: 'Omslagsbild', promptLabelPhoto: 'Välj från galleriet', promptLabelPicture: 'Ta ett foto', promptLabelCancel: 'Avbryt',
-  });
-  return { src: p.webPath, path: p.path };
+// Telefonens vanliga kamera (full kvalitet). Efteråt öppnas en beskärningsvy
+// där man drar i hörnen så att bara omslaget kommer med.
+async function pickNative(fromGallery) {
+  if (fromGallery) {
+    const r = await Camera.chooseFromGallery({ limit: 1, editable: 'in-app', quality: 92 });
+    const m = r.results?.[0]; if (!m) return null;
+    return { src: m.webPath, path: m.uri };
+  }
+  const m = await Camera.takePhoto({ quality: 92, targetWidth: 1600, targetHeight: 1600, correctOrientation: true, editable: 'in-app' });
+  return { src: m.webPath, path: m.uri };
 }
 function pickWeb() {
   return new Promise((res) => {
@@ -52,41 +55,26 @@ function canvas(w, h) {
   const el = document.createElement('canvas'); el.width = w; el.height = h;
   return { el, w, h, ctx: el.getContext('2d') };
 }
-// Fotografera fodralet med Googles dokumentskanner: den hittar kanterna själv,
-// beskär och rätar upp bilden. Man kan ta framsidan och (valfritt) baksidan.
+// Fotografera (eller välj) en bild av fodralet. Telefonen läser titel och
+// streckkod direkt på bilden – gratis och utan internet.
 // Returnerar { img, guesses, eans, note } eller null om man avbröt.
-// Allt körs i telefonen via Google Play-tjänster – gratis.
-export async function takeCover() {
+export async function takeCover(fromGallery = false) {
   try {
     if (!Capacitor.isNativePlatform()) {
       const file = await pickWeb();
       return file ? { img: await shrink(file), guesses: null, eans: [] } : null;
     }
-    let pages;
-    try {
-      const r = await DocumentScanner.scanDocument({ pageLimit: 2, galleryImportAllowed: true, resultFormats: 'JPEG', scannerMode: 'FULL' });
-      pages = r.scannedImages || [];
-    } catch (e) {
-      if (/cancel/i.test(e?.message || '')) return null;
-      // Skannern saknas på telefonen: vanlig kamera i stället
-      const { src, path } = await pickNative();
-      pages = [path || src];
-    }
-    if (!pages.length) return null;
-    // Läs streckkod och text på varje sida
-    const info = [];
-    for (const path of pages) {
-      let codes = [], text = null, note = '';
-      try { codes = (await BarcodeScanner.readBarcodesFromImage({ path, formats: [BarcodeFormat.Ean13, BarcodeFormat.Ean8, BarcodeFormat.UpcA] })).barcodes.map((b) => b.rawValue).filter(Boolean); } catch { /* ingen kod */ }
-      try { text = await TextRecognition.processImage({ path }); }
-      catch (e) { note = /download/i.test(e?.message || '') ? 'Telefonen hämtar textläsningen från Google – prova igen om en minut.' : 'Kunde inte läsa texten: ' + (e?.message || e); }
-      info.push({ path, codes, text, note });
-    }
-    // Framsidan = sidan utan streckkod (oftast den första)
-    const front = info.find((p) => !p.codes.length) || null;
-    const img = front ? await shrink(Capacitor.convertFileSrc(front.path)) : null;
-    const guesses = [...new Set([...(front ? titleGuesses(front.text) : []), ...info.filter((p) => p !== front).flatMap((p) => titleGuesses(p.text).slice(0, 2))])].slice(0, 5);
-    return { img, guesses, eans: info.flatMap((p) => p.codes), note: guesses.length ? '' : info.map((p) => p.note).find(Boolean) || '' };
+    const pic = await pickNative(fromGallery);
+    if (!pic?.path) return null;
+    const { src, path } = pic;
+    let codes = [], text = null, note = '';
+    try { codes = (await BarcodeScanner.readBarcodesFromImage({ path, formats: [BarcodeFormat.Ean13, BarcodeFormat.Ean8, BarcodeFormat.UpcA] })).barcodes.map((b) => b.rawValue).filter(Boolean); } catch { /* ingen kod */ }
+    try { text = await TextRecognition.processImage({ path }); }
+    catch (e) { note = /download/i.test(e?.message || '') ? 'Telefonen hämtar textläsningen från Google – prova igen om en minut.' : 'Kunde inte läsa texten: ' + (e?.message || e); }
+    // Med streckkod är det baksidan: använd inte som omslag, men läs koden
+    const img = codes.length ? null : await shrink(src || Capacitor.convertFileSrc(path));
+    const guesses = titleGuesses(text).slice(0, codes.length ? 2 : 5);
+    return { img, guesses, eans: codes, note: guesses.length ? '' : note };
   } catch (e) {
     if (/cancel/i.test(e?.message || '')) return null;
     throw e;
