@@ -2,6 +2,7 @@ import { Capacitor } from '@capacitor/core';
 import { App } from '@capacitor/app';
 import { BarcodeScanner, BarcodeFormat } from '@capacitor-mlkit/barcode-scanning';
 import * as db from './store.js';
+import { takeCover } from './photo.js';
 import { searchTitle, enrich, members, norm, plot, imdbFrom, diagnose } from './wikidata.js';
 import { buildCollections } from './collections.js';
 import * as billing from './billing.js';
@@ -47,6 +48,8 @@ const byTitle = (a, b) => norm(a.title).localeCompare(norm(b.title), 'sv');
 function cover(f, cls = '') {
   const t = String(f.title || ''), len = t.length > 26 ? ' t-xl' : t.length > 14 ? ' t-long' : '';
   const band = f.format === 'Blu-ray' ? '<span class="band Blu-ray">Blu-ray</span>' : f.format === 'UHD' ? '<span class="band UHD">4K Ultra HD</span>' : '<span class="dvd">DVD</span>';
+  const dg = f.ripped && !f.wish ? `<span class="dg" title="Rippad">${ICON.check}</span>` : '';
+  if (f.cover) return `<div class="cv photo ${cls}${f.wish ? ' wish' : ''}" aria-hidden="true"><img src="${f.cover}" alt="" loading="lazy" decoding="async">${dg}</div>`;
   return `<div class="cv ${cls}${len}${f.wish ? ' wish' : ''}" style="--h:${hue(t)}" aria-hidden="true">${band}<span class="ct">${esc(t)}</span>${f.year ? `<span class="cy">${esc(f.year)}</span>` : ''}${f.ripped && !f.wish ? `<span class="dg" title="Rippad">${ICON.check}</span>` : ''}</div>`;
 }
 const tile = (f) => `<button class="it" data-film="${esc(f.id)}">${cover(f)}<span class="nm">${esc(f.title)}</span>${f.year ? `<span class="yr">${esc(f.year)}</span>` : ''}</button>`;
@@ -185,6 +188,7 @@ function filmSheet(f, refresh) {
     ${f.wish ? '' : `<label class="sw"><span><b>Rippad till datorn</b><small>${f.ripped ? 'Klar – finns som fil' : 'Kvar att jobba med'}</small></span><input type="checkbox" id="swDig"${f.ripped ? ' checked' : ''}></label>`}
     <dl class="facts">${fact('Regi', (f.directors || []).length && `<span class="tags">${tags(f.directors, 'd')}</span>`)}${fact('Skådespelare', list(f.cast))}${fact('Manus', list(f.writers))}${fact('Musik', list(f.composers))}${fact('Språk', list(f.langs))}${fact('Land', list(f.countries))}${fact('Serie', (f.series || []).length && `<span class="tags">${tags(f.series, 's')}</span>`)}${fact('Studio', list((f.studios || []).slice(0, 3)))}${fact('Plats', f.shelf ? `<button class="tag" data-shelf="${esc(f.shelf)}">${esc(f.shelf)}</button>` : '')}${fact('EAN', (f.eans || []).map(esc).join(', '))}${fact('Anteckning', esc(f.note))}</dl>
     <div class="row">${f.wish ? `<button class="btn ok" data-bought="${esc(f.id)}">Köpt – flytta till hyllan</button>` : ''}<a class="btn" href="${esc(imdbUrl(f))}" target="_blank" rel="noopener">Öppna på IMDb</a><button class="btn" data-edit="${esc(f.id)}">Redigera</button></div>
+    <div class="row" style="margin-top:8px"><button class="btn" data-photo="${esc(f.id)}">${f.cover ? 'Byt omslagsbild' : 'Fotografera framsidan'}</button>${f.cover ? `<button class="btn ghost" data-nophoto="${esc(f.id)}">Ta bort bilden</button>` : ''}</div>
     <div class="row" style="margin-top:8px"><button class="btn ghost" data-del="${esc(f.id)}" style="color:var(--warn)">Ta bort</button></div>`;
   if (refresh) { const y = sheet.scrollTop; $('#sheetBody').innerHTML = html; sheet.scrollTop = y; } else openSheet(html);
   $('#swDig')?.addEventListener('change', (e) => { update(f.id, { ripped: e.target.checked }); e.target.closest('.sw').querySelector('small').textContent = e.target.checked ? 'Klar – finns som fil' : 'Kvar att jobba med'; });
@@ -228,6 +232,7 @@ function formSheet(f = {}, intro = '') {
     <form class="fm" id="fForm" style="margin-top:14px">
       <label class="lbl">Titel<input class="inp" name="title" value="${esc(/^tt\d+$/.test(f.title || '') ? '' : f.title || '')}" autocomplete="off" placeholder="Skriv titeln och välj rätt film i listan"></label>
       <div class="sugs" id="sug"></div><p class="hint" id="dupe" hidden></p>
+      <div class="cvpick"><div id="cvPrev">${f.cover ? `<img src="${f.cover}" alt="Omslag">` : ''}</div><div><button type="button" class="btn sm" data-act="formphoto">${f.cover ? 'Byt omslagsbild' : 'Fotografera framsidan'}</button><small>Blir omslaget i din samling. Sparas som en liten bild.</small></div></div>
       <div class="two"><label class="lbl">År<input class="inp" name="year" value="${esc(f.year || '')}" inputmode="numeric" maxlength="4" autocomplete="off"></label>
         <div class="lbl">Format<div class="segf">${seg('DVD', 'DVD')}${seg('Blu-ray', 'Blu-ray')}${seg('UHD', '4K')}</div></div></div>
       <label class="lbl">IMDb-länk <span class="hint" style="font-weight:400">– valfritt, klistra in så hämtas allt automatiskt</span><input class="inp" name="imdb" value="${esc(f.imdb_id ? 'https://www.imdb.com/title/' + f.imdb_id + '/' : '')}" inputmode="url" autocomplete="off" placeholder="https://www.imdb.com/title/tt…"></label>
@@ -386,6 +391,19 @@ document.addEventListener('click', async (e) => {
   if (d.col) { ui.col = d.col; render(); return scrollTo(0, 0); }
   if (d.goto) { closeSheet(); const key = d.goto, c = findCol(key) || findCol(key.replace(/^s-/, 's-')); if (!c) return toast('Samlingen behöver minst två filmer'); ui.tab = 'samlingar'; ui.col = c.key; render(); return scrollTo(0, 0); }
   if (d.edit) { const f = byId.get(d.edit); if (f) formSheet(f); return; }
+  if (d.photo) {
+    let img; try { img = await takeCover(); } catch (err) { return toast('Kunde inte ta bilden: ' + (err?.message || err)); }
+    if (!img) return;
+    update(d.photo, { cover: img }); const f = byId.get(d.photo); if (f && sheetFilm === f.id) filmSheet(f, true);
+    return toast('Omslagsbilden är sparad');
+  }
+  if (d.nophoto) { update(d.nophoto, { cover: null }); const f = byId.get(d.nophoto); if (f && sheetFilm === f.id) filmSheet(f, true); return; }
+  if (d.act === 'formphoto') {
+    let img; try { img = await takeCover(); } catch (err) { return toast('Kunde inte ta bilden: ' + (err?.message || err)); }
+    if (!img || !$('#fForm')) return;
+    draft = { ...draft, cover: img }; $('#cvPrev').innerHTML = `<img src="${img}" alt="Omslag">`; t.textContent = 'Byt omslagsbild';
+    return;
+  }
   if (d.del) return del(d.del);
   if (d.bought) { update(d.bought, { wish: false, added: Date.now() }); closeSheet(); return toast('Flyttad till hyllan'); }
   if (d.sug) {
@@ -414,7 +432,7 @@ document.addEventListener('click', async (e) => {
     case 'quickedit': return formSheet({ eans: pendingScan?.eans || [] });
     case 'logout': await db.logout(); return;
     case 'export':
-      try { await navigator.clipboard.writeText(JSON.stringify(films.map(db.clean), null, 1)); toast('Samlingen är kopierad – klistra in den i ett mejl eller dokument'); } catch { toast('Kunde inte kopiera'); }
+      try { await navigator.clipboard.writeText(JSON.stringify(films.map((f) => ({ ...db.clean(f), cover: undefined })), null, 1)); toast('Samlingen är kopierad – klistra in den i ett mejl eller dokument'); } catch { toast('Kunde inte kopiera'); }
       return;
     case 'import':
       return openSheet(`<h3>Importera</h3><p class="sub">Klistra in en säkerhetskopia eller en lista med en titel per rad, gärna med år (t.ex. "Skyfall 2012").</p><form class="fm" id="impForm" style="margin-top:14px"><textarea class="inp" name="t" aria-label="Lista"></textarea><button class="btn pri">Importera</button></form>`);

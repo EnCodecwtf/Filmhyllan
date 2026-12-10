@@ -25,6 +25,7 @@ export const clean = (f) => ({
   eans: (f.eans || []).slice(0, 20), imdb_id: f.imdb_id || null, ripped: !!f.ripped, wish: !!f.wish,
   shelf: String(f.shelf || '').trim().slice(0, 40),
   note: String(f.note || '').slice(0, 500), added: f.added || Date.now(),
+  cover: typeof f.cover === 'string' && f.cover.startsWith('data:image/jpeg;base64,') && f.cover.length < 150000 ? f.cover : null,
   wd: f.wd || null, wdAt: f.wdAt || null, otitle: f.otitle ? String(f.otitle).slice(0, 300) : null,
   series: ref(f.series), studios: ref(f.studios), genres: ref(f.genres), directors: ref(f.directors), kinds: ref(f.kinds),
   cast: ref(f.cast, 10), writers: ref(f.writers), composers: ref(f.composers), langs: ref(f.langs), countries: ref(f.countries),
@@ -34,7 +35,7 @@ export const clean = (f) => ({
 
 // I databasen ligger användarens egna fält överst och all automatisk filminfo i fältet "info".
 // Då kan filminfon byggas ut utan att säkerhetsreglerna behöver ändras.
-const CORE = ['title', 'year', 'format', 'eans', 'imdb_id', 'ripped', 'shelf', 'wish', 'note', 'added', 'wd', 'wdAt'];
+const CORE = ['title', 'year', 'format', 'eans', 'imdb_id', 'ripped', 'shelf', 'wish', 'note', 'added', 'wd', 'wdAt', 'cover'];
 function toDoc(f) {
   const c = clean(f), out = { info: {} };
   for (const [k, v] of Object.entries(c)) (CORE.includes(k) ? out : out.info)[k] = v;
