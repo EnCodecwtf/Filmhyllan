@@ -3,6 +3,7 @@ import { App } from '@capacitor/app';
 import { BarcodeScanner, BarcodeFormat } from '@capacitor-mlkit/barcode-scanning';
 import * as db from './store.js';
 import { takeCover } from './photo.js';
+import { canTranslate, translateText } from './translate.js';
 import { searchTitle, enrich, members, norm, plot, imdbFrom, diagnose, setLang, getLang, phoneLang, LANGS, LANG_NAMES } from './wikidata.js';
 import { buildCollections } from './collections.js';
 import * as billing from './billing.js';
@@ -201,8 +202,22 @@ function filmSheet(f, refresh) {
       if (!p.text) { el.innerHTML = ''; return; }
       const long = p.text.length > 420;
       el.innerHTML = `<h4 class="ph">${p.isPlot ? 'Handling' : 'Om filmen'}</h4><p class="plot${long ? ' clamp' : ''}" id="plotText"></p>${long ? '<button class="more" data-act="more">Läs mer</button>' : ''}
-        <p class="small">${p.lang !== p.want ? `Finns inte på ${esc(LANGS[p.want])} – visas på ${esc(LANGS[p.lang])}. ` : ''}Från <a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(LANGS[p.lang] || p.lang)} Wikipedia</a> (CC BY-SA 4.0)</p>`;
+        <p class="small" id="plotSrc">${p.lang !== p.want ? `Finns inte på ${esc(LANGS[p.want])} – visas på ${esc(LANGS[p.lang])}. ` : ''}Från <a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(LANGS[p.lang] || p.lang)} Wikipedia</a> (CC BY-SA 4.0)</p>`;
       $('#plotText').textContent = p.text;
+      // Saknas handlingen på valt språk: översätt i telefonen
+      if (p.lang !== p.want && canTranslate()) {
+        const src = $('#plotSrc'), link = `<a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(LANGS[p.lang])} Wikipedia</a>`;
+        src.innerHTML = `Översätter till ${esc(LANGS[p.want])} … (första gången hämtas en språkfil, kräver wifi)`;
+        translateText(p.text, p.lang, p.want, f.wd).then((tr) => {
+          if (sheetFilm !== f.id || !$('#plotText')) return;
+          $('#plotText').textContent = tr;
+          src.innerHTML = `Maskinöversatt från ${link} (CC BY-SA 4.0). <button class="more" data-act="orig">Visa originalet</button>`;
+          $('#plotText').dataset.orig = p.text;
+        }).catch((e) => {
+          if (sheetFilm !== f.id) return;
+          src.innerHTML = `Finns inte på ${esc(LANGS[p.want])} – visas på ${esc(LANGS[p.lang])}${/wifi/i.test(e?.message || '') ? ' (översättningen behöver wifi första gången)' : ''}. Från ${link} (CC BY-SA 4.0)`;
+        });
+      }
     }).catch(() => { const el = $('#plot'); if (el) el.innerHTML = '<p class="small">Kunde inte hämta handlingen just nu.</p>'; });
   }
 }
@@ -425,6 +440,7 @@ document.addEventListener('click', async (e) => {
   if (d.view) { ui.view = d.view; saveUi(); return render(); }
   if (d.film) { const f = byId.get(d.film); if (f) filmSheet(f); return; }
   if (d.retry) return retryEnrich(d.retry);
+  if (d.act === 'orig') { const pt = $('#plotText'); if (pt?.dataset.orig) { pt.textContent = pt.dataset.orig; pt.classList.remove('clamp'); t.remove(); } return; }
   if (d.act === 'more') { $('#plotText')?.classList.remove('clamp'); t.remove(); return; }
   if (d.col) { ui.col = d.col; render(); return scrollTo(0, 0); }
   if (d.goto) { closeSheet(); const key = d.goto, c = findCol(key) || findCol(key.replace(/^s-/, 's-')); if (!c) return toast('Samlingen behöver minst två filmer'); ui.tab = 'samlingar'; ui.col = c.key; render(); return scrollTo(0, 0); }
