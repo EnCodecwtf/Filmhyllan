@@ -32,6 +32,21 @@ export const clean = (f) => ({
   wiki: { sv: f.wiki?.sv ? String(f.wiki.sv).slice(0, 200) : null, en: f.wiki?.en ? String(f.wiki.en).slice(0, 200) : null },
 });
 
+// I databasen ligger användarens egna fält överst och all automatisk filminfo i fältet "info".
+// Då kan filminfon byggas ut utan att säkerhetsreglerna behöver ändras.
+const CORE = ['title', 'year', 'format', 'eans', 'imdb_id', 'ripped', 'shelf', 'wish', 'note', 'added', 'wd', 'wdAt'];
+function toDoc(f) {
+  const c = clean(f), out = { info: {} };
+  for (const [k, v] of Object.entries(c)) (CORE.includes(k) ? out : out.info)[k] = v;
+  return out;
+}
+const fromDoc = (d) => { const { info, ...rest } = d; return { ...(info || {}), ...rest }; };
+function toPatch(part) {
+  const out = {};
+  for (const [k, v] of Object.entries(part)) out[CORE.includes(k) ? k : 'info.' + k] = v;
+  return out;
+}
+
 let uid = null;
 const col = () => collection(fs, 'users', uid, 'films');
 
@@ -44,15 +59,15 @@ export function watchUser(cb) {
   });
 }
 export function watchFilms(cb, onErr) {
-  return onSnapshot(col(), (s) => cb(s.docs.map((d) => ({ ...d.data(), id: d.id }))), onErr);
+  return onSnapshot(col(), (s) => cb(s.docs.map((d) => ({ ...fromDoc(d.data()), id: d.id }))), onErr);
 }
 export async function isPro() {
   try { return !!(await getDoc(doc(fs, 'pro', uid))).data()?.active; } catch { return false; }
 }
 // Skrivningar väntar inte på nätet: de sparas i telefonen direkt och skickas när nätet finns.
 export function newId() { return doc(col()).id; }
-export function put(id, f) { return setDoc(doc(col(), id), clean(f)); }
-export function patch(id, part) { return updateDoc(doc(col(), id), part); }
+export function put(id, f) { return setDoc(doc(col(), id), toDoc(f)); }
+export function patch(id, part) { return updateDoc(doc(col(), id), toPatch(part)); }
 export function remove(id) { return deleteDoc(doc(col(), id)); }
 
 // Gemensam katalog streckkod -> film. Första kopplingen vinner.
@@ -78,7 +93,7 @@ export async function login(email, pw, localFilms, norm) {
   const c = collection(fs, 'users', cred.user.uid, 'films');
   const have = new Set((await getDocs(c)).docs.map((d) => norm(d.data().title) + '|' + (d.data().year || '')));
   const batch = writeBatch(fs);
-  for (const f of localFilms) if (!have.has(norm(f.title) + '|' + (f.year || ''))) batch.set(doc(c), clean(f));
+  for (const f of localFilms) if (!have.has(norm(f.title) + '|' + (f.year || ''))) batch.set(doc(c), toDoc(f));
   await batch.commit();
 }
 export const logout = () => signOut(auth);

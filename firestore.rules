@@ -5,11 +5,10 @@ service cloud.firestore {
 
     function signedIn() { return request.auth != null; }
     function optStr(v, n) { return v == null || (v is string && v.size() <= n); }
-    function refs(v) { return v is list && v.size() <= 8; }
+    // Användarens egna fält kontrolleras noga. Automatisk filminfo (Wikidata) ligger i "info"
+    // så att den kan byggas ut utan att reglerna behöver ändras.
     function validFilm(d) {
-      return d.keys().hasOnly(['title','year','format','eans','imdb_id','ripped','shelf','wish','note','added',
-                               'wd','wdAt','otitle','series','studios','genres','directors','kinds',
-                               'cast','writers','composers','langs','countries','runtime','wiki'])
+      return d.keys().hasOnly(['title','year','format','eans','imdb_id','ripped','shelf','wish','note','added','wd','wdAt','info'])
         && d.title is string && d.title.size() > 0 && d.title.size() <= 300
         && (d.year == null || (d.year is int && d.year >= 1880 && d.year <= 2100))
         && d.format in ['DVD','Blu-ray','UHD']
@@ -21,12 +20,7 @@ service cloud.firestore {
         && d.added is int
         && (d.wd == null || (d.wd is string && d.wd.matches('^Q[0-9]{1,12}$')))
         && (d.wdAt == null || d.wdAt is int)
-        && optStr(d.otitle, 300)
-        && refs(d.series) && refs(d.studios) && refs(d.genres) && refs(d.directors) && refs(d.kinds)
-        && d.cast is list && d.cast.size() <= 10
-        && refs(d.writers) && refs(d.composers) && refs(d.langs) && refs(d.countries)
-        && (d.runtime == null || (d.runtime is int && d.runtime > 0 && d.runtime < 1000))
-        && d.wiki is map && d.wiki.keys().hasOnly(['sv','en']) && optStr(d.wiki.sv, 200) && optStr(d.wiki.en, 200);
+        && (!('info' in d) || (d.info is map && d.info.size() <= 40));
     }
 
     // Varje användares egen samling: bara ägaren kommer åt den

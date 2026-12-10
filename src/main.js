@@ -295,7 +295,8 @@ async function saveFilm(f) {
 function update(id, part) {
   const f = byId.get(id); if (!f) return;
   local({ ...f, ...part });
-  db.patch(id, part).catch((e) => toast('Kunde inte spara (' + e.code + ')'));
+  // Hela filmen skrivs om, så gamla fält från tidigare versioner försvinner
+  db.put(id, { ...f, ...part }).catch((e) => toast('Kunde inte spara (' + e.code + ')'));
 }
 function local(f) { byId.set(f.id, f); films = [...byId.values()]; render(); }
 function del(id) {
