@@ -48,13 +48,14 @@
 <footer>
   <p id="acct"></p>
   <div class="row"><button class="btn" id="bOut" type="button">Logga ut</button></div>
-  <p class="small">Filmdata och omslag från TMDB. Den här appen använder TMDB:s API men är inte godkänd eller certifierad av TMDB.</p>
+  <p class="small">Filmfakta från Wikidata (fri data). IMDb-länkar går till imdb.com.</p>
 </footer>
 </div>
 
 <dialog id="dlg"><form class="d" id="form" method="dialog">
   <h2 id="dTitle">Lägg till film</h2>
   <label class="l">Titel<input class="inp" name="title" required autocomplete="off"></label>
+  <div class="sugs" id="sug" aria-live="polite"></div>
   <p class="hint" id="dupe" hidden></p>
   <div class="two">
     <label class="l">År<input class="inp" name="year" inputmode="numeric" maxlength="4" autocomplete="off"></label>

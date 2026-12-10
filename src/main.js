@@ -3,7 +3,6 @@ import { Capacitor } from '@capacitor/core';
 import { BarcodeScanner, BarcodeFormat } from '@capacitor-mlkit/barcode-scanning';
 
 const sb = createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY);
-const IMG = 'https://image.tmdb.org/t/p/';
 const CACHE = 'filmhyllan.cache.v1';
 
 const $ = (s) => document.querySelector(s);
@@ -23,7 +22,6 @@ function eanOk(c) {
 }
 const byEan = (e) => [...films.values()].find((f) => (f.eans || []).includes(e));
 const imdbUrl = (f) => f.imdb_id ? `https://www.imdb.com/title/${f.imdb_id}/` : 'https://www.imdb.com/find/?s=tt&q=' + encodeURIComponent(f.title + (f.year ? ' ' + f.year : ''));
-const poster = (p, w = 'w185') => (p && /^\/[\w.-]+$/.test(p) ? IMG + w + p : '');
 
 /* ---------- data ---------- */
 function cacheSave() { try { localStorage.setItem(CACHE, JSON.stringify([...films.values()])); } catch {} }
@@ -40,7 +38,7 @@ async function loadProfile() {
   isPro = !!data?.is_pro;
 }
 
-const FIELDS = ['title', 'year', 'format', 'eans', 'imdb_id', 'tmdb_id', 'poster_path', 'digital', 'note'];
+const FIELDS = ['title', 'year', 'format', 'eans', 'imdb_id', 'digital', 'note'];
 async function save(f) {
   const row = Object.fromEntries(FIELDS.map((k) => [k, f[k] ?? (k === 'eans' ? [] : k === 'note' ? '' : k === 'digital' ? false : null)]));
   const q = f.id ? sb.from('films').update(row).eq('id', f.id) : sb.from('films').insert(row);
@@ -53,7 +51,7 @@ async function save(f) {
   films.set(data.id, data); cacheSave(); render();
   // Lär den gemensamma katalogen kopplingen streckkod -> film
   for (const ean of data.eans || []) {
-    sb.rpc('contribute_ean', { p_ean: ean, p_title: data.title, p_year: data.year, p_format: data.format, p_imdb_id: data.imdb_id, p_tmdb_id: data.tmdb_id, p_poster_path: data.poster_path }).then(() => {});
+    sb.rpc('contribute_ean', { p_ean: ean, p_title: data.title, p_year: data.year, p_format: data.format, p_imdb_id: data.imdb_id, p_tmdb_id: null, p_poster_path: null }).then(() => {});
   }
   return data;
 }
@@ -63,10 +61,31 @@ async function remove(f) {
   films.delete(f.id); cacheSave(); render();
   toast(`"${f.title}" borttagen`, 'Ångra', () => { const { id, user_id, created_at, updated_at, ...rest } = f; save(rest); });
 }
-async function lookup(body) {
-  const { data, error } = await sb.functions.invoke('lookup', { body });
+// Streckkod -> film i den gemensamma katalogen (gratis, egen databas)
+async function lookupEan(ean) {
+  const { data, error } = await sb.from('ean_catalog').select('ean,title,year,format,imdb_id').eq('ean', ean).maybeSingle();
   if (error) throw error;
   return data;
+}
+// Titel -> filmer på Wikidata (fri data, får användas kommersiellt). Anropas direkt från telefonen.
+async function searchTitle(q, year) {
+  const api = 'https://www.wikidata.org/w/api.php?origin=*&format=json&';
+  const r = await fetch(api + new URLSearchParams({ action: 'wbsearchentities', search: q, language: 'sv', uselang: 'sv', type: 'item', limit: '15' }));
+  const ids = ((await r.json()).search || []).map((x) => x.id);
+  if (!ids.length) return [];
+  const r2 = await fetch(api + new URLSearchParams({ action: 'wbgetentities', ids: ids.join('|'), props: 'labels|descriptions|claims', languages: 'sv|en|mul' }));
+  const ents = (await r2.json()).entities || {};
+  const out = [];
+  for (const id of ids) {
+    const e = ents[id]; if (!e) continue;
+    const imdb = (e.claims?.P345 || []).map((c) => c.mainsnak?.datavalue?.value).find((v) => /^tt\d+$/.test(v || ''));
+    if (!imdb) continue; // bara filmer/serier med IMDb-id
+    const ys = (e.claims?.P577 || []).map((c) => +String(c.mainsnak?.datavalue?.value?.time || '').slice(1, 5)).filter((y) => y > 1880);
+    const L = (k) => e.labels?.[k]?.value;
+    out.push({ title: L('sv') || L('mul') || L('en') || q, year: ys.length ? Math.min(...ys) : null, imdb_id: imdb, desc: e.descriptions?.sv?.value || e.descriptions?.en?.value || '' });
+  }
+  if (year) out.sort((a, b) => Number(b.year === year) - Number(a.year === year));
+  return out.slice(0, 6);
 }
 
 /* ---------- lista ---------- */
@@ -79,7 +98,7 @@ function render() {
   const dig = all.filter((f) => f.digital).length;
   $('#stats').innerHTML = `<b>${all.length}</b> filmer · <b>${dig}</b> digitala${isPro ? '' : ` · gratis ${Math.min(all.length, 50)}/50`}`;
   $('#list').innerHTML = a.length ? a.map((f) => `<li class="f${f.id === hitId ? ' hit' : ''}" data-id="${esc(f.id)}"><span class="sp ${esc(f.format)}"></span>
-    ${poster(f.poster_path, 'w92') ? `<img class="pos" src="${esc(poster(f.poster_path, 'w92'))}" alt="" loading="lazy">` : '<span class="nopos"></span>'}
+    <span class="nopos"></span>
     <div><div class="t">${esc(f.title)}</div><div class="meta">${f.year ? `<span>${esc(f.year)}</span>` : ''}<span>${f.format === 'UHD' ? '4K UHD' : esc(f.format || 'DVD')}</span>${(f.eans || []).length ? `<span>EAN ${esc(f.eans.join(', '))}</span>` : ''}${f.note ? `<span>${esc(f.note)}</span>` : ''}</div></div>
     <div class="acts"><button class="dig" data-a="dig" aria-pressed="${!!f.digital}">${f.digital ? '✓ Digital' : 'Ej digital'}</button><a class="ic imdb" href="${esc(imdbUrl(f))}" target="_blank" rel="noopener">IMDb</a><button class="ic" data-a="edit" aria-label="Redigera ${esc(f.title)}">✎</button></div></li>`).join('')
     : `<li class="empty">${!loaded && !all.length ? 'Laddar…' : all.length ? 'Inget matchar sökningen.' : 'Hyllan är tom. Skanna en streckkod för att börja.'}</li>`;
@@ -95,8 +114,7 @@ function showHit(f, head) {
 }
 function showFound(d) {
   found = d; hitId = null; render();
-  const p = poster(d.poster_path, 'w185');
-  $('#res').innerHTML = `<div class="res"><h2>Du har inte den här</h2><div class="hero">${p ? `<img src="${esc(p)}" alt="">` : '<span></span>'}<div><div class="t" style="font-size:24px;font-weight:700">${esc(d.title)}</div><p>${d.year ? esc(d.year) + ' · ' : ''}${esc(d.format || 'DVD')} · EAN ${esc(d.ean)}</p>${d.overview ? `<p class="ov">${esc(d.overview)}</p>` : ''}</div></div>
+  $('#res').innerHTML = `<div class="res"><h2>Du har inte den här</h2><p>Andra användare har registrerat streckkoden som:</p><div><div class="t" style="font-size:24px;font-weight:700">${esc(d.title)}</div><p>${d.year ? esc(d.year) + ' · ' : ''}${esc(d.format || 'DVD')} · EAN ${esc(d.ean)}</p></div>
     <div class="row" style="margin-top:12px"><button class="btn pri" data-r="quick">Lägg till i samlingen</button><button class="btn" data-r="edit">Ändra först</button><button class="btn" data-r="close">Stäng</button></div></div>`;
 }
 function showMissing(ean) {
@@ -109,10 +127,10 @@ $('#res').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-r]'); if (!b) return;
   const r = b.dataset.r;
   if (r === 'close') { $('#res').innerHTML = ''; hitId = null; render(); }
-  if (r === 'edit') openForm({ title: found?.title || '', year: found?.year, format: found?.format, eans: found?.ean ? [found.ean] : [], imdb_id: found?.imdb_id, tmdb_id: found?.tmdb_id, poster_path: found?.poster_path });
+  if (r === 'edit') openForm({ title: found?.title || '', year: found?.year, format: found?.format, eans: found?.ean ? [found.ean] : [], imdb_id: found?.imdb_id });
   if (r === 'quick' && found) {
     b.disabled = true;
-    const f = await save({ title: found.title, year: found.year, format: found.format || 'DVD', eans: [found.ean], imdb_id: found.imdb_id, tmdb_id: found.tmdb_id, poster_path: found.poster_path, digital: false, note: '' });
+    const f = await save({ title: found.title, year: found.year, format: found.format || 'DVD', eans: [found.ean], imdb_id: found.imdb_id, digital: false, note: '' });
     if (f) showHit(f, 'Tillagd');
   }
 });
@@ -123,8 +141,8 @@ async function handleEan(ean) {
   if (own) return showHit(own, 'Du har den redan');
   showMsg('Söker…', `EAN ${ean}`);
   try {
-    const d = await lookup({ ean });
-    d?.found ? showFound({ ...d, ean }) : showMissing(ean);
+    const d = await lookupEan(ean);
+    d ? showFound({ ...d, ean }) : showMissing(ean);
   } catch { showMissing(ean); }
 }
 $('#bScan').onclick = async () => {
@@ -140,13 +158,14 @@ $('#bScan').onclick = async () => {
 $('#q').addEventListener('input', () => { const e = eanOk($('#q').value); if (e) handleEan(e); render(); });
 
 /* ---------- formulär ---------- */
-let editing = null, draft = {};
+let editing = null, draft = {}, picked = null, sugT = 0;
 function openForm(f = {}) {
   editing = f.id ? f : null; draft = f;
   const F = $('#form'); F.reset();
   $('#dTitle').textContent = f.id ? 'Redigera film' : 'Lägg till film'; $('#dDel').hidden = !f.id;
   F.title.value = f.title || ''; F.year.value = f.year || ''; F.format.value = f.format || 'DVD';
   F.eans.value = (f.eans || []).join(', '); F.note.value = f.note || ''; F.digital.checked = !!f.digital;
+  picked = null; $('#sug').innerHTML = '';
   dupeHint(); $('#dlg').showModal(); if (!f.title) F.title.focus();
 }
 function dupeHint() {
@@ -154,18 +173,31 @@ function dupeHint() {
   const h = $('#dupe'); h.hidden = !d;
   if (d) h.textContent = `Du har redan "${d.title}"${d.year ? ' (' + d.year + ')' : ''}. Är det en annan utgåva kan du lägga streckkoden på den i stället.`;
 }
-$('#form').title.addEventListener('input', dupeHint);
+$('#form').title.addEventListener('input', () => {
+  dupeHint(); picked = null; clearTimeout(sugT);
+  const q = $('#form').title.value.trim(); if (q.length < 2) { $('#sug').innerHTML = ''; return; }
+  sugT = setTimeout(async () => {
+    let list = []; try { list = await searchTitle(q, +$('#form').year.value || null); } catch {}
+    if ($('#form').title.value.trim() !== q) return;
+    sugs = list;
+    $('#sug').innerHTML = list.map((c, i) => `<button type="button" class="sg" data-i="${i}"><b>${esc(c.title)}</b> ${c.year ? esc(c.year) : ''}<small>${esc(c.desc)}</small></button>`).join('');
+  }, 450);
+});
+let sugs = [];
+$('#sug').addEventListener('click', (e) => {
+  const b = e.target.closest('.sg'); if (!b) return;
+  picked = sugs[+b.dataset.i]; const F = $('#form');
+  F.title.value = picked.title; if (picked.year) F.year.value = picked.year;
+  $('#sug').innerHTML = `<p class="hint">✓ Kopplad till IMDb ${esc(picked.imdb_id)}</p>`; dupeHint();
+});
 $('#dlg').addEventListener('close', async () => {
   const v = $('#dlg').returnValue, F = $('#form');
   if (v === 'del' && editing) return remove(editing);
   if (v !== 'save') return;
   const title = F.title.value.trim(); if (!title) return;
   const year = +F.year.value.replace(/\D/g, '').slice(0, 4) || null;
-  let meta = { imdb_id: draft.imdb_id ?? null, tmdb_id: draft.tmdb_id ?? null, poster_path: draft.poster_path ?? null };
-  // Ny titel utan filmdata: hämta år, omslag och IMDb-id från TMDB
-  if (!meta.tmdb_id || norm(title) !== norm(draft.title)) {
-    try { const d = await lookup({ title, year }); if (d?.found) meta = { imdb_id: d.imdb_id, tmdb_id: d.tmdb_id, poster_path: d.poster_path, year: year || d.year }; } catch {}
-  }
+  // IMDb-id från valt förslag, eller det filmen redan hade om titeln inte ändrats
+  const meta = { imdb_id: picked?.imdb_id ?? (norm(title) === norm(draft.title) ? draft.imdb_id ?? null : null), year: picked?.year ?? null };
   const eans = [...new Set(F.eans.value.split(/[,\s]+/).map(eanOk).filter(Boolean))];
   const f = await save({ ...(editing || {}), title, format: F.format.value, eans, note: F.note.value.trim(), digital: F.digital.checked, ...meta, year: year || meta.year || null });
   if (f) showHit(f, editing ? 'Sparad' : 'Tillagd');
