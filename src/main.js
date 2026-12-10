@@ -196,29 +196,42 @@ function filmSheet(f, refresh) {
     <div class="row" style="margin-top:8px"><button class="btn ghost" data-del="${esc(f.id)}" style="color:var(--warn)">Ta bort</button></div>`;
   if (refresh) { const y = sheet.scrollTop; $('#sheetBody').innerHTML = html; sheet.scrollTop = y; } else openSheet(html);
   $('#swDig')?.addEventListener('change', (e) => { update(f.id, { ripped: e.target.checked }); e.target.closest('.sw').querySelector('small').textContent = e.target.checked ? 'Klar – finns som fil' : 'Kvar att jobba med'; });
-  if (f.wd) {
-    plot(f).then((p) => {
-      const el = $('#plot'); if (!el || sheetFilm !== f.id) return;
-      if (!p.text) { el.innerHTML = ''; return; }
-      const long = p.text.length > 420;
-      el.innerHTML = `<h4 class="ph">${p.isPlot ? 'Handling' : 'Om filmen'}</h4><p class="plot${long ? ' clamp' : ''}" id="plotText"></p>${long ? '<button class="more" data-act="more">Läs mer</button>' : ''}
-        <p class="small" id="plotSrc">${p.lang !== p.want ? `Finns inte på ${esc(LANGS[p.want])} – visas på ${esc(LANGS[p.lang])}. ` : ''}Från <a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(LANGS[p.lang] || p.lang)} Wikipedia</a> (CC BY-SA 4.0)</p>`;
-      $('#plotText').textContent = p.text;
-      // Saknas handlingen på valt språk: översätt i telefonen
-      if (p.lang !== p.want && canTranslate()) {
-        const src = $('#plotSrc'), link = `<a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(LANGS[p.lang])} Wikipedia</a>`;
-        src.innerHTML = `Översätter till ${esc(LANGS[p.want])} … (första gången hämtas en språkfil, kräver wifi)`;
-        translateText(p.text, p.lang, p.want, f.wd).then((tr) => {
-          if (sheetFilm !== f.id || !$('#plotText')) return;
-          $('#plotText').textContent = tr;
-          src.innerHTML = `Maskinöversatt från ${link} (CC BY-SA 4.0). <button class="more" data-act="orig">Visa originalet</button>`;
-          $('#plotText').dataset.orig = p.text;
-        }).catch((e) => {
-          if (sheetFilm !== f.id) return;
-          src.innerHTML = `Finns inte på ${esc(LANGS[p.want])} – visas på ${esc(LANGS[p.lang])}${/wifi/i.test(e?.message || '') ? ' (översättningen behöver wifi första gången)' : ''}. Från ${link} (CC BY-SA 4.0)`;
-        });
-      }
-    }).catch(() => { const el = $('#plot'); if (el) el.innerHTML = '<p class="small">Kunde inte hämta handlingen just nu.</p>'; });
+  if (f.wd) showPlot(f).catch(() => { const el = $('#plot'); if (el) el.innerHTML = '<p class="small">Kunde inte hämta handlingen just nu.</p>'; });
+}
+
+// Handlingen: 1) gemensamt sparad i molnet, 2) annars från Wikipedia (+ översättning i telefonen),
+// som då sparas i molnet så att nästa användare får den direkt.
+async function showPlot(f) {
+  const want = getLang();
+  const draw = (p) => {
+    const el = $('#plot'); if (!el || sheetFilm !== f.id) return false;
+    if (!p.text) { el.innerHTML = ''; return false; }
+    const long = p.text.length > 420, link = `<a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(LANGS[p.src] || p.src)} Wikipedia</a>`;
+    el.innerHTML = `<h4 class="ph">${p.isPlot ? 'Handling' : 'Om filmen'}</h4><p class="plot${long ? ' clamp' : ''}" id="plotText"></p>${long ? '<button class="more" data-act="more">Läs mer</button>' : ''}
+      <p class="small" id="plotSrc">${p.mt ? `Maskinöversatt från ${link}` : p.src !== want ? `Finns inte på ${esc(LANGS[want])} – visas på ${esc(LANGS[p.src])}. Från ${link}` : `Från ${link}`} (CC BY-SA 4.0)</p>`;
+    $('#plotText').textContent = p.text;
+    return true;
+  };
+  const shared = await db.sharedPlotGet(f.wd, want);
+  if (shared) return draw(shared);
+  const w = await plot(f);
+  const p = { text: w.text, isPlot: w.isPlot, src: w.lang, url: w.url, mt: false };
+  if (!draw(p)) return;
+  if (w.lang === want) return db.sharedPlotPut(f.wd, want, { ...w });
+  // Saknas på valt språk: översätt i telefonen och spara översättningen i molnet
+  if (!canTranslate()) return;
+  const src = $('#plotSrc');
+  src.innerHTML = `Översätter till ${esc(LANGS[want])} … (första gången hämtas en språkfil, kräver wifi)`;
+  try {
+    const tr = await translateText(w.text, w.lang, want, f.wd);
+    db.sharedPlotPut(f.wd, want, { ...w, text: tr, mt: true });
+    if (sheetFilm !== f.id || !$('#plotText')) return;
+    draw({ ...p, text: tr, mt: true });
+    $('#plotSrc').insertAdjacentHTML('beforeend', ' <button class="more" data-act="orig">Visa originalet</button>');
+    $('#plotText').dataset.orig = w.text;
+  } catch (e) {
+    if (sheetFilm !== f.id || !$('#plotSrc')) return;
+    $('#plotSrc').innerHTML = `Finns inte på ${esc(LANGS[want])} – visas på ${esc(LANGS[w.lang])}${/wifi/i.test(e?.message || '') ? ' (översättningen behöver wifi första gången)' : ''}. Från <a href="${esc(w.url)}" target="_blank" rel="noopener">${esc(LANGS[w.lang])} Wikipedia</a> (CC BY-SA 4.0)`;
   }
 }
 

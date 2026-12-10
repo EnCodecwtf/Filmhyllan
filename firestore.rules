@@ -34,5 +34,18 @@ service cloud.firestore {
         && request.resource.data.by == request.auth.uid
         && request.resource.data.keys().size() <= 12;
     }
+    // Gemensam handling per film och språk (från Wikipedia, ev. maskinöversatt).
+    // Alla inloggade läser och får lägga till ett NYTT språk, men ingen kan ändra
+    // eller ta bort det som redan finns.
+    function okPlots(p) { return p is map && p.keys().size() <= 30; }
+    match /movies/{wd} {
+      allow read: if signedIn();
+      allow create: if signedIn() && wd.matches('^Q[0-9]+$')
+        && request.resource.data.keys().hasOnly(['plot']) && okPlots(request.resource.data.plot);
+      allow update: if signedIn()
+        && request.resource.data.keys().hasOnly(['plot']) && okPlots(request.resource.data.plot)
+        && request.resource.data.plot.diff(resource.data.plot).changedKeys().size() == 0
+        && request.resource.data.plot.diff(resource.data.plot).removedKeys().size() == 0;
+    }
   }
 }

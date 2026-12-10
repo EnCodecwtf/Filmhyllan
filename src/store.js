@@ -98,3 +98,16 @@ export async function login(email, pw, localFilms, norm) {
   await batch.commit();
 }
 export const logout = () => signOut(auth);
+
+// Gemensam handling per film (Wikidata-id) och språk. Den som först öppnar en film
+// hämtar (och vid behov översätter) handlingen och sparar den här, så att alla
+// andra användare får den direkt. Befintliga språk kan inte skrivas över.
+export async function sharedPlotGet(wd, lang) {
+  if (!/^Q\d+$/.test(wd || '')) return null;
+  try { const d = await getDoc(doc(fs, 'movies', wd)); return d.exists() ? d.data().plot?.[lang] || null : null; } catch { return null; }
+}
+export async function sharedPlotPut(wd, lang, p) {
+  if (!/^Q\d+$/.test(wd || '') || !p?.text) return;
+  const v = { text: String(p.text).slice(0, 3000), isPlot: !!p.isPlot, src: p.lang, url: String(p.url || '').slice(0, 300), mt: !!p.mt, at: Date.now() };
+  try { await setDoc(doc(fs, 'movies', wd), { plot: { [lang]: v } }, { merge: true }); } catch { /* redan sparad av någon annan */ }
+}
