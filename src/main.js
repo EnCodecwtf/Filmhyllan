@@ -418,6 +418,7 @@ document.addEventListener('click', async (e) => {
     let r; try { r = await takeCover(); } catch (err) { return toast('Kunde inte ta bilden: ' + (err?.message || err)); }
     const F = $('#fForm'); if (!r || !F) return;
     draft = { ...draft, cover: r.img }; $('#cvPrev').innerHTML = `<img src="${r.img}" alt="Omslag">`; t.textContent = 'Byt omslagsbild';
+    if (r.note && !F.title.value.trim()) { $('#sug').innerHTML = `<p class="hint">${esc(r.note)} Du kan också skriva titeln.</p>`; return; }
     if (r.guesses && !F.title.value.trim() && !picked) return guessSearch(r.guesses);
     return;
   }

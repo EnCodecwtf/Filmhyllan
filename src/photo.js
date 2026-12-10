@@ -61,8 +61,10 @@ export async function takeCover() {
     const { src, path } = await pickNative();
     const img = await shrink(src);
     let guesses = [];
-    try { guesses = titleGuesses(await TextRecognition.processImage({ path })); } catch { /* ingen text hittad */ }
-    return { img, guesses };
+    let note = '';
+    try { guesses = titleGuesses(await TextRecognition.processImage({ path })); }
+    catch (e) { note = /download/i.test(e?.message || '') ? 'Telefonen hämtar textläsningen från Google – prova igen om en minut.' : 'Kunde inte läsa texten: ' + (e?.message || e); }
+    return { img, guesses, note };
   } catch (e) {
     if (/cancel/i.test(e?.message || '')) return null;
     throw e;
