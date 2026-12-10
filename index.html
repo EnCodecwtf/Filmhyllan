@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Filmhyllan</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="/src/style.css">
+</head>
+<body style="padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)">
+
+<!-- Inloggning -->
+<form class="auth" id="auth" hidden>
+  <h1>Filmhyllan</h1>
+  <p>Logga in så sparas din samling säkert och finns kvar om du byter telefon.</p>
+  <input class="inp" name="email" type="email" placeholder="E-post" autocomplete="email" required>
+  <input class="inp" name="password" type="password" placeholder="Lösenord (minst 8 tecken)" autocomplete="current-password" minlength="8" required>
+  <div class="err" id="authErr"></div>
+  <button class="btn pri" value="in">Logga in</button>
+  <button class="btn" value="up">Skapa konto</button>
+</form>
+
+<div class="wrap" id="app" hidden>
+<header><h1>Filmhyllan</h1><div class="stats" id="stats">Laddar…</div></header>
+
+<div class="scan">
+  <button class="big" id="bScan" type="button">
+    <svg viewBox="0 0 112 58" aria-hidden="true"><g fill="currentColor"><rect x="0" width="4" height="48"/><rect x="7" width="2" height="48"/><rect x="12" width="6" height="48"/><rect x="21" width="2" height="48"/><rect x="26" width="4" height="48"/><rect x="33" width="2" height="48"/><rect x="38" width="2" height="48"/><rect x="43" width="6" height="48"/><rect x="52" width="2" height="54"/><rect x="57" width="2" height="54"/><rect x="62" width="4" height="48"/><rect x="69" width="6" height="48"/><rect x="78" width="2" height="48"/><rect x="83" width="4" height="48"/><rect x="90" width="2" height="48"/><rect x="95" width="6" height="48"/><rect x="104" width="2" height="48"/><rect x="108" width="4" height="48"/></g></svg>
+    <span style="text-align:left"><span class="t">Skanna streckkod</span><small>Rikta kameran mot streckkoden på baksidan</small></span>
+  </button>
+  <div class="row"><button class="btn" id="bAdd" type="button">Lägg till för hand</button></div>
+</div>
+
+<div id="res" aria-live="polite"></div>
+
+<div class="bar">
+  <input class="inp" id="q" type="search" placeholder="Sök titel, år eller EAN…" autocomplete="off" aria-label="Sök i samlingen">
+  <div class="chips" role="group" aria-label="Filter">
+    <button class="chip" data-f="all" aria-pressed="true">Alla</button>
+    <button class="chip" data-f="dig" aria-pressed="false">Digitala</button>
+    <button class="chip" data-f="nodig" aria-pressed="false">Inte digitala</button>
+    <select id="sort" aria-label="Sortera"><option value="title">A–Ö</option><option value="new">Senast tillagda</option><option value="year">År</option></select>
+  </div>
+</div>
+
+<ul class="list" id="list"></ul>
+
+<footer>
+  <p id="acct"></p>
+  <div class="row"><button class="btn" id="bOut" type="button">Logga ut</button></div>
+  <p class="small">Filmdata och omslag från TMDB. Den här appen använder TMDB:s API men är inte godkänd eller certifierad av TMDB.</p>
+</footer>
+</div>
+
+<dialog id="dlg"><form class="d" id="form" method="dialog">
+  <h2 id="dTitle">Lägg till film</h2>
+  <label class="l">Titel<input class="inp" name="title" required autocomplete="off"></label>
+  <p class="hint" id="dupe" hidden></p>
+  <div class="two">
+    <label class="l">År<input class="inp" name="year" inputmode="numeric" maxlength="4" autocomplete="off"></label>
+    <label class="l">Format<select class="inp" name="format"><option>DVD</option><option>Blu-ray</option><option value="UHD">4K UHD</option></select></label>
+  </div>
+  <label class="l">EAN-kod (flera utgåvor? skilj med komma)<input class="inp" name="eans" inputmode="numeric" autocomplete="off"></label>
+  <label class="l">Anteckning<input class="inp" name="note" autocomplete="off" placeholder="T.ex. hylla 3, utlånad till…"></label>
+  <label class="chk"><input type="checkbox" name="digital"> Inlagd digitalt på datorn</label>
+  <div class="row"><button class="btn pri" value="save">Spara</button><button class="btn" value="cancel" formnovalidate>Avbryt</button><button class="btn" value="del" id="dDel" formnovalidate style="color:var(--warn)">Ta bort</button></div>
+</form></dialog>
+
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>

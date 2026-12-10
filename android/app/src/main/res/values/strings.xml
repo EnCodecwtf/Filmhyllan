@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Filmhyllan</string>
+    <string name="title_activity_main">Filmhyllan</string>
+    <string name="package_name">se.filmhyllan.app</string>
+    <string name="custom_url_scheme">se.filmhyllan.app</string>
+</resources>
