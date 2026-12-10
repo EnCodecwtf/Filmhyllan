@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@capacitor-mlkit/barcode-scanning": "8.2.2",
+    "@capacitor-mlkit/text-recognition": "8.2.2",
     "@capacitor/android": "8.3.8",
     "@capacitor/app": "8.0.1",
     "@capacitor/camera": "8.2.8",

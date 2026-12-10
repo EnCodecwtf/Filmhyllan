@@ -3,15 +3,16 @@
 // ingen betald bildlagring.
 import { Capacitor } from '@capacitor/core';
 import { Camera, CameraResultType, CameraSource } from '@capacitor/camera';
+import { TextRecognition } from '@capacitor-mlkit/text-recognition';
 
 const W = 300, H = 422; // DVD-fodralets proportioner, räcker för skarpa omslag i appen
 
 async function pickNative() {
   const p = await Camera.getPhoto({
-    quality: 90, width: 1200, correctOrientation: true, resultType: CameraResultType.DataUrl, source: CameraSource.Prompt,
+    quality: 90, width: 1600, correctOrientation: true, resultType: CameraResultType.Uri, source: CameraSource.Prompt,
     promptLabelHeader: 'Omslagsbild', promptLabelPhoto: 'Välj från galleriet', promptLabelPicture: 'Ta ett foto', promptLabelCancel: 'Avbryt',
   });
-  return p.dataUrl;
+  return { src: p.webPath, path: p.path };
 }
 function pickWeb() {
   return new Promise((res) => {
@@ -49,13 +50,46 @@ function canvas(w, h) {
   const el = document.createElement('canvas'); el.width = w; el.height = h;
   return { el, w, h, ctx: el.getContext('2d') };
 }
-// Returnerar en liten JPEG som data-URL, eller null om man avbröt.
+// Returnerar { img: liten JPEG som data-URL, guesses: troliga titlar från omslaget } eller null om man avbröt.
+// Texten läses av Googles textigenkänning direkt i telefonen – gratis och utan internet.
 export async function takeCover() {
   try {
-    const src = Capacitor.isNativePlatform() ? await pickNative() : await pickWeb();
-    return src ? await shrink(src) : null;
+    if (!Capacitor.isNativePlatform()) {
+      const file = await pickWeb();
+      return file ? { img: await shrink(file), guesses: null } : null;
+    }
+    const { src, path } = await pickNative();
+    const img = await shrink(src);
+    let guesses = [];
+    try { guesses = titleGuesses(await TextRecognition.processImage({ path })); } catch { /* ingen text hittad */ }
+    return { img, guesses };
   } catch (e) {
     if (/cancel/i.test(e?.message || '')) return null;
     throw e;
   }
+}
+
+// Ord som står på omslag men inte är titeln
+const JUNK = /\b(dvd|blu-?ray|4k|ultra ?hd|uhd|hdr|dolby|dts|widescreen|special|edition|collector|utgåva|specialutgåva|samlarutgåva|disc|disk|skiva|region|pal|presents|presenterar|a film by|en film av|starring|från skaparna|from the|oscar|award|nominerad|vinnare|winner|www|\.com|\.se|©|rated|tillåten|åldersgräns|svensk text|svenskt tal|bonus|extra|digitally|remastered|restaurerad|anniversary|jubileum|limited|steelbook)\b/i;
+const tidy = (t) => String(t).replace(/[|_~*<>«»“”"]+/g, ' ').replace(/\s+/g, ' ').replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}!?']+$/gu, '').trim();
+const h = (l) => (l.boundingBox ? l.boundingBox.bottom - l.boundingBox.top : 0);
+
+// Titeln är oftast den största texten på framsidan. Vi tar de största raderna
+// (och ihopslagna rader när titeln går över två rader) som förslag att söka på.
+export function titleGuesses(res) {
+  const lines = (res?.blocks || []).flatMap((b) => b.lines || [])
+    .map((l) => ({ t: tidy(l.text), h: h(l), b: l.boundingBox }))
+    .filter((l) => (l.t.match(/\p{L}/gu) || []).length >= 2 && !JUNK.test(l.t) && l.t.length <= 60);
+  if (!lines.length) return [];
+  const big = [...lines].sort((a, b) => b.h - a.h);
+  const out = [];
+  const add = (t) => { t = tidy(t); if (t.length >= 2 && !out.some((x) => x.toLowerCase() === t.toLowerCase())) out.push(t); };
+  const top = big[0];
+  // Raden direkt under/ovanför med nästan samma storlek hör troligen till titeln
+  const pair = top.b && lines.find((l) => l !== top && l.b && l.h >= top.h * 0.7 && Math.abs(l.b.top - top.b.bottom) < top.h * 0.8);
+  const pairUp = top.b && lines.find((l) => l !== top && l.b && l.h >= top.h * 0.7 && Math.abs(top.b.top - l.b.bottom) < top.h * 0.8);
+  if (pairUp) add(pairUp.t + ' ' + top.t);
+  if (pair) add(top.t + ' ' + pair.t);
+  for (const l of big.slice(0, 4)) add(l.t);
+  return out.slice(0, 4);
 }

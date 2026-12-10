@@ -230,9 +230,9 @@ function formSheet(f = {}, intro = '') {
   const seg = (v, l) => `<label><input type="radio" name="format" value="${v}"${(f.format || 'DVD') === v ? ' checked' : ''}>${l}</label>`;
   openSheet(`<h3>${f.id ? 'Redigera' : f.wish ? 'Lägg till önskan' : 'Lägg till film'}</h3>${intro ? `<p class="sub">${esc(intro)}</p>` : ''}
     <form class="fm" id="fForm" style="margin-top:14px">
+      <div class="cvpick"><div id="cvPrev">${f.cover ? `<img src="${f.cover}" alt="Omslag">` : ''}</div><div><button type="button" class="btn sm" data-act="formphoto">${f.cover ? 'Byt omslagsbild' : 'Fotografera framsidan'}</button><small>${f.id ? 'Blir omslaget i din samling.' : 'Appen läser titeln på omslaget och letar upp filmen. Bilden blir omslaget i samlingen.'}</small></div></div>
       <label class="lbl">Titel<input class="inp" name="title" value="${esc(/^tt\d+$/.test(f.title || '') ? '' : f.title || '')}" autocomplete="off" placeholder="Skriv titeln och välj rätt film i listan"></label>
       <div class="sugs" id="sug"></div><p class="hint" id="dupe" hidden></p>
-      <div class="cvpick"><div id="cvPrev">${f.cover ? `<img src="${f.cover}" alt="Omslag">` : ''}</div><div><button type="button" class="btn sm" data-act="formphoto">${f.cover ? 'Byt omslagsbild' : 'Fotografera framsidan'}</button><small>Blir omslaget i din samling. Sparas som en liten bild.</small></div></div>
       <div class="two"><label class="lbl">År<input class="inp" name="year" value="${esc(f.year || '')}" inputmode="numeric" maxlength="4" autocomplete="off"></label>
         <div class="lbl">Format<div class="segf">${seg('DVD', 'DVD')}${seg('Blu-ray', 'Blu-ray')}${seg('UHD', '4K')}</div></div></div>
       <label class="lbl">IMDb-länk <span class="hint" style="font-weight:400">– valfritt, klistra in så hämtas allt automatiskt</span><input class="inp" name="imdb" value="${esc(f.imdb_id ? 'https://www.imdb.com/title/' + f.imdb_id + '/' : '')}" inputmode="url" autocomplete="off" placeholder="https://www.imdb.com/title/tt…"></label>
@@ -264,10 +264,26 @@ function onTitle() {
     try { list = await searchTitle(q, +F.year.value || null); } catch (e) { err = e?.message || String(e); }
     if (!$('#fForm') || $('#fForm').title.value.trim() !== q) return;
     sugs = list;
-    $('#sug').innerHTML = err ? `<p class="hint err">Sökningen fungerade inte: ${esc(err)}. Testa under Mer → Testa anslutningen.</p>`
-      : !list.length ? `<p class="hint">Hittade ingen film som heter "${esc(q)}". Prova originaltiteln (ofta engelsk) eller klistra in IMDb-länken.</p>`
-      : list.map((c, i) => `<button type="button" class="sg" data-sug="${i}"><b>${esc(c.title)}${c.year ? ' (' + esc(c.year) + ')' : ''}</b><small>${esc(c.desc)}</small></button>`).join('') + '<p class="hint">Tryck på rätt film så fylls resten i automatiskt.</p>';
+    showSugs(list, q, err);
   }, 400);
+}
+function showSugs(list, q, err, lead = '') {
+  $('#sug').innerHTML = err ? `<p class="hint err">Sökningen fungerade inte: ${esc(err)}. Testa under Mer → Testa anslutningen.</p>`
+    : !list.length ? `<p class="hint">Hittade ingen film som heter "${esc(q)}". Prova originaltiteln (ofta engelsk) eller klistra in IMDb-länken.</p>`
+    : lead + list.map((c, i) => `<button type="button" class="sg" data-sug="${i}"><b>${esc(c.title)}${c.year ? ' (' + esc(c.year) + ')' : ''}</b><small>${esc(c.desc)}</small></button>`).join('') + '<p class="hint">Tryck på rätt film så fylls resten i automatiskt.</p>';
+}
+// Efter foto av framsidan: sök på texterna som telefonen läste av omslaget
+async function guessSearch(guesses) {
+  if (!guesses.length) { $('#sug').innerHTML = '<p class="hint">Kunde inte läsa någon titel på bilden. Skriv titeln, så söker appen.</p>'; return; }
+  $('#sug').innerHTML = `<p class="hint">Läste "${esc(guesses[0])}" på omslaget – söker …</p>`;
+  const found = []; let err = '';
+  for (const g of guesses) {
+    try { for (const c of await searchTitle(g)) if (!found.some((x) => x.wd === c.wd)) found.push(c); } catch (e) { err = e?.message || String(e); break; }
+    if (found.length >= 4) break;
+  }
+  const F = $('#fForm'); if (!F || F.title.value.trim()) return;
+  sugs = found.slice(0, 6);
+  showSugs(sugs, guesses[0], found.length ? '' : err, `<p class="hint">Från omslaget – är det någon av de här?</p>`);
 }
 async function submitForm(e) {
   e.preventDefault();
@@ -392,16 +408,17 @@ document.addEventListener('click', async (e) => {
   if (d.goto) { closeSheet(); const key = d.goto, c = findCol(key) || findCol(key.replace(/^s-/, 's-')); if (!c) return toast('Samlingen behöver minst två filmer'); ui.tab = 'samlingar'; ui.col = c.key; render(); return scrollTo(0, 0); }
   if (d.edit) { const f = byId.get(d.edit); if (f) formSheet(f); return; }
   if (d.photo) {
-    let img; try { img = await takeCover(); } catch (err) { return toast('Kunde inte ta bilden: ' + (err?.message || err)); }
-    if (!img) return;
-    update(d.photo, { cover: img }); const f = byId.get(d.photo); if (f && sheetFilm === f.id) filmSheet(f, true);
+    let r; try { r = await takeCover(); } catch (err) { return toast('Kunde inte ta bilden: ' + (err?.message || err)); }
+    if (!r) return;
+    update(d.photo, { cover: r.img }); const f = byId.get(d.photo); if (f && sheetFilm === f.id) filmSheet(f, true);
     return toast('Omslagsbilden är sparad');
   }
   if (d.nophoto) { update(d.nophoto, { cover: null }); const f = byId.get(d.nophoto); if (f && sheetFilm === f.id) filmSheet(f, true); return; }
   if (d.act === 'formphoto') {
-    let img; try { img = await takeCover(); } catch (err) { return toast('Kunde inte ta bilden: ' + (err?.message || err)); }
-    if (!img || !$('#fForm')) return;
-    draft = { ...draft, cover: img }; $('#cvPrev').innerHTML = `<img src="${img}" alt="Omslag">`; t.textContent = 'Byt omslagsbild';
+    let r; try { r = await takeCover(); } catch (err) { return toast('Kunde inte ta bilden: ' + (err?.message || err)); }
+    const F = $('#fForm'); if (!r || !F) return;
+    draft = { ...draft, cover: r.img }; $('#cvPrev').innerHTML = `<img src="${r.img}" alt="Omslag">`; t.textContent = 'Byt omslagsbild';
+    if (r.guesses && !F.title.value.trim() && !picked) return guessSearch(r.guesses);
     return;
   }
   if (d.del) return del(d.del);
