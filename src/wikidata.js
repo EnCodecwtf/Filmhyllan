@@ -57,12 +57,23 @@ const claims = (e, p) => (e?.claims?.[p] || []).map((c) => c.mainsnak?.datavalue
 const ids = (e, p) => claims(e, p).map((v) => v.id).filter(Boolean);
 const str = (e, p) => claims(e, p).find((v) => typeof v === 'string');
 const years = (e) => claims(e, 'P577').map((v) => +String(v.time || '').slice(1, 5)).filter((y) => y > 1880);
-const label = (e, fb = '') => e?.labels?.sv?.value || e?.labels?.mul?.value || e?.labels?.en?.value || fb;
+// Språk för filminfo (handling, namn på språk, länder m.m.). Ställs in under Mer.
+export const LANGS = { sv: 'svenska', en: 'engelska', no: 'norska', da: 'danska', fi: 'finska', de: 'tyska', fr: 'franska', es: 'spanska', it: 'italienska', nl: 'nederländska', pl: 'polska' };
+export const LANG_NAMES = { sv: 'Svenska', en: 'English', no: 'Norsk', da: 'Dansk', fi: 'Suomi', de: 'Deutsch', fr: 'Français', es: 'Español', it: 'Italiano', nl: 'Nederlands', pl: 'Polski' };
+export function phoneLang() {
+  const l = String(navigator.language || 'sv').slice(0, 2).toLowerCase();
+  const m = l === 'nb' || l === 'nn' ? 'no' : l;
+  return LANGS[m] ? m : 'en';
+}
+let LANG = 'sv';
+export const setLang = (l) => { LANG = !l || l === 'auto' ? phoneLang() : LANGS[l] ? l : 'sv'; };
+export const getLang = () => LANG;
+const label = (e, fb = '') => e?.labels?.[LANG]?.value || e?.labels?.mul?.value || e?.labels?.en?.value || e?.labels?.sv?.value || fb;
 
 async function entities(list, props = 'labels|descriptions|claims') {
   const out = {};
   for (let i = 0; i < list.length; i += 50) {
-    const d = await wd({ action: 'wbgetentities', ids: list.slice(i, i + 50).join('|'), props, languages: 'sv|en|mul', sitefilter: 'svwiki|enwiki' });
+    const d = await wd({ action: 'wbgetentities', ids: list.slice(i, i + 50).join('|'), props, languages: [...new Set([LANG, 'en', 'mul', 'sv'])].join('|'), sitefilter: 'svwiki|enwiki' });
     Object.assign(out, d.entities || {});
   }
   return out;
@@ -79,7 +90,7 @@ export async function searchTitle(q, year) {
     const id = await findByImdb(tt);
     list = id ? [id] : [];
   } else {
-    const d = await wd({ action: 'wbsearchentities', search: q, language: 'sv', uselang: 'sv', type: 'item', limit: '15' });
+    const d = await wd({ action: 'wbsearchentities', search: q, language: LANG, uselang: LANG, type: 'item', limit: '15' });
     list = (d.search || []).map((x) => x.id);
   }
   if (!list.length) return [];
@@ -89,7 +100,8 @@ export async function searchTitle(q, year) {
     const e = E[id], imdb = str(e, 'P345');
     if (!imdb || !/^tt\d+$/.test(imdb)) continue;
     const y = years(e);
-    out.push({ wd: id, title: label(e, q), otitle: e.labels?.en?.value || null, year: y.length ? Math.min(...y) : null, imdb_id: imdb, desc: e.descriptions?.sv?.value || e.descriptions?.en?.value || '' });
+    const names = [...new Set(Object.values(e.labels || {}).map((x) => x.value))];
+    out.push({ wd: id, names, title: label(e, q), otitle: e.labels?.en?.value || null, year: y.length ? Math.min(...y) : null, imdb_id: imdb, desc: e.descriptions?.[LANG]?.value || e.descriptions?.en?.value || e.descriptions?.sv?.value || '' });
   }
   if (year) out.sort((a, b) => Number(b.year === year) - Number(a.year === year));
   return out.slice(0, 6);
@@ -113,10 +125,11 @@ export async function enrich(f) {
   if (!id) {
     const list = await searchTitle(f.title, f.year), n = norm(f.title);
     // Exakt titel först, annars nästan samma titel (stavfel, "The", kolon m.m.)
-    const c = list.find((x) => norm(x.title) === n || norm(x.otitle) === n)
-      || list.find((x) => Math.max(like(x.title, n), like(x.otitle, n)) >= 0.85 && (!f.year || !x.year || x.year === f.year));
+    const all = (x) => [x.title, x.otitle, ...(x.names || [])];
+    const c = list.find((x) => all(x).some((t) => norm(t) === n))
+      || list.find((x) => Math.max(...all(x).map((t) => like(t, n))) >= 0.85 && (!f.year || !x.year || x.year === f.year));
     if (!c) return { found: false };
-    fixTitle = norm(c.title) !== n && norm(c.otitle) !== n; // stavfel rättas till
+    fixTitle = !all(c).some((t) => norm(t) === n); // stavfel rättas till
     id = c.wd;
   }
   const e = (await entities([id], 'labels|claims|sitelinks'))[id];
@@ -130,7 +143,7 @@ export async function enrich(f) {
   const map = (a) => a.map((x) => ({ id: x, l: label(L[x], '') })).filter((x) => x.l);
   const y = years(e), imdb = str(e, 'P345');
   const mins = claims(e, 'P2047').map((v) => Math.round(+v.amount)).find((n) => n > 0 && n < 1000) || null;
-  const sv = e.labels?.sv?.value, en = e.labels?.en?.value;
+  const sv = e.labels?.[LANG]?.value || e.labels?.mul?.value, en = e.labels?.en?.value;
   return {
     found: true, wd: id, fixTitle,
     title: sv || f.title, otitle: en && en !== (sv || f.title) ? en : null,
@@ -143,19 +156,30 @@ export async function enrich(f) {
 
 // Handlingen från Wikipedia: svenska "Handling" i första hand, annars engelska "Plot", annars ingressen.
 const plotCache = new Map();
+// Rubriken för handlingen i Wikipedia på olika språk
+const PLOT_HEAD = { sv: 'Handling|Synopsis|Intrig', en: 'Plot|Synopsis|Story|Plot summary', no: 'Handling|Handlingen|Plot', da: 'Handling|Handlingen|Plot', fi: 'Juoni|Tarina|Juonitiivistelmä', de: 'Handlung|Inhalt', fr: 'Synopsis|Résumé|Intrigue', es: 'Argumento|Sinopsis|Trama', it: 'Trama', nl: 'Verhaal|Plot|Inhoud', pl: 'Fabuła' };
+
+// Handlingen på valt språk. Finns ingen artikel på det språket tas engelska.
 export async function plot(f) {
-  const key = f.wd || f.id;
+  if (!f.wd) return { text: '', lang: null };
+  const key = f.wd + '.' + LANG;
   if (plotCache.has(key)) return plotCache.get(key);
   try { const c = JSON.parse(localStorage.getItem('fh.plot.' + key) || 'null'); if (c) { plotCache.set(key, c); return c; } } catch { /* ok */ }
+  const langs = [...new Set([LANG, 'en'])];
+  const d0 = await wd({ action: 'wbgetentities', ids: f.wd, props: 'sitelinks', sitefilter: langs.map((l) => l + 'wiki').join('|') });
+  const links = d0.entities?.[f.wd]?.sitelinks || {};
   let res = null;
-  for (const [lang, head] of [['sv', 'Handling'], ['en', 'Plot']]) {
-    const title = f.wiki?.[lang]; if (!title) continue;
+  for (const lang of langs) {
+    const title = links[lang + 'wiki']?.title; if (!title) continue;
     const d = await get(`https://${lang}.wikipedia.org/w/api.php`, { action: 'query', prop: 'extracts', explaintext: '1', redirects: '1', titles: title });
     const txt = Object.values(d.query?.pages || {})[0]?.extract || '';
-    const m = txt.match(new RegExp('==\\s*(?:' + head + '|Synopsis|Story)\\s*==\\s*\\n+([\\s\\S]*?)(?=\\n==[^=]|$)', 'i'));
+    const m = txt.match(new RegExp('==\\s*(?:' + PLOT_HEAD[lang] + ')\\s*==\\s*\\n+([\\s\\S]*?)(?=\\n==[^=]|$)', 'i'));
     const intro = txt.split(/\n==/)[0].trim();
     const body = (m ? m[1] : '').trim();
-    if (body || intro) { res = { text: (body || intro).slice(0, 2500), isPlot: !!body, lang, title, url: `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}` }; if (body || lang === 'en') break; }
+    if (body || intro) {
+      res = { text: (body || intro).slice(0, 2500), isPlot: !!body, lang, want: LANG, title, url: `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}` };
+      if (body) break; // hittade själva handlingen, annars prova nästa språk
+    }
   }
   res = res || { text: '', lang: null };
   plotCache.set(key, res);

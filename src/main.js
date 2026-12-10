@@ -3,7 +3,7 @@ import { App } from '@capacitor/app';
 import { BarcodeScanner, BarcodeFormat } from '@capacitor-mlkit/barcode-scanning';
 import * as db from './store.js';
 import { takeCover } from './photo.js';
-import { searchTitle, enrich, members, norm, plot, imdbFrom, diagnose } from './wikidata.js';
+import { searchTitle, enrich, members, norm, plot, imdbFrom, diagnose, setLang, getLang, phoneLang, LANGS, LANG_NAMES } from './wikidata.js';
 import { buildCollections } from './collections.js';
 import * as billing from './billing.js';
 
@@ -22,9 +22,10 @@ const ICON = {
 
 /* ---------- tillstånd ---------- */
 let films = [], byId = new Map(), user = null, pro = billing.cachedPro(), grantPro = false, loaded = false, unsub = null;
-const ui = { tab: 'hylla', q: '', filter: 'all', shelf: '', sort: 'title', view: 'grid', col: null, lastShelf: '' };
+const ui = { tab: 'hylla', q: '', filter: 'all', shelf: '', sort: 'title', view: 'grid', col: null, lastShelf: '', lang: 'auto' };
 try { Object.assign(ui, JSON.parse(localStorage.getItem('fh.ui') || '{}'), { col: null, q: '' }); } catch { /* inget sparat */ }
-const saveUi = () => { try { localStorage.setItem('fh.ui', JSON.stringify({ filter: ui.filter, shelf: ui.shelf, sort: ui.sort, view: ui.view, lastShelf: ui.lastShelf })); } catch { /* ok */ } };
+setLang(ui.lang);
+const saveUi = () => { try { localStorage.setItem('fh.ui', JSON.stringify({ filter: ui.filter, shelf: ui.shelf, sort: ui.sort, view: ui.view, lastShelf: ui.lastShelf, lang: ui.lang })); } catch { /* ok */ } };
 const own = () => films.filter((f) => !f.wish);
 const wishes = () => films.filter((f) => f.wish);
 const shelves = () => [...new Set(own().map((f) => f.shelf).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'sv', { numeric: true }));
@@ -157,6 +158,8 @@ function viewMore() {
       <p class="lead" id="acctText">${!user ? 'Ansluter…' : anon ? 'Samlingen sparas i telefonen och säkerhetskopieras. Koppla en e-post för att kunna hämta den på en ny telefon.' : 'Inloggad som ' + esc(user.email) + '. Samlingen finns på alla telefoner där du loggar in.'}</p>
       ${anon ? `<form id="acctForm" class="fm" style="margin-top:12px"><input class="inp" name="email" type="email" placeholder="E-post" autocomplete="email" required><input class="inp" name="password" type="password" placeholder="Lösenord (minst 6 tecken)" autocomplete="new-password" minlength="6" required><div class="err" id="authErr"></div><div class="row"><button class="btn pri" value="link">Koppla e-post</button><button class="btn" value="in">Logga in</button></div></form>` : user ? '<div class="row" style="margin-top:12px"><button class="btn" data-act="logout">Logga ut</button></div>' : ''}
     </div>
+    <div class="card"><h2>Språk för filminfo</h2><p class="lead">Handlingen och namn på språk, länder och genrer visas på det här språket när det finns.</p>
+      <select class="inp" id="langSel" style="margin-top:12px"><option value="auto"${ui.lang === 'auto' ? ' selected' : ''}>Telefonens språk (${esc(LANG_NAMES[phoneLang()])})</option>${Object.entries(LANG_NAMES).map(([k, v]) => `<option value="${k}"${ui.lang === k ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select></div>
     <div class="card"><h2>Säkerhetskopia</h2><p class="lead">Kopiera hela samlingen som text, eller klistra in en lista med titlar.</p>
       <div class="row" style="margin-top:12px"><button class="btn" data-act="export">Kopiera samlingen</button><button class="btn" data-act="import">Importera lista</button></div>
       <div class="row" style="margin-top:8px"><button class="btn ghost" data-act="reenrich">Hämta filmfakta igen</button><button class="btn ghost" data-act="diag">Testa anslutningen</button></div><div id="diagOut" class="small" style="margin-top:8px"></div></div>
@@ -184,7 +187,7 @@ function filmSheet(f, refresh) {
       ${f.wish ? '<p class="sub" style="color:var(--acc2);font-weight:600">På önskelistan</p>' : f.shelf ? `<p class="sub" style="color:var(--ink);font-weight:600">Står på: ${esc(f.shelf)}</p>` : ''}
       ${(f.genres || []).length ? `<div class="tags" style="margin-top:8px">${tags(f.genres.slice(0, 3))}</div>` : ''}</div></div>
     ${info}
-    <div id="plot">${f.wd && (f.wiki?.sv || f.wiki?.en) ? '<p class="plot mut">Hämtar handlingen …</p>' : ''}</div>
+    <div id="plot">${f.wd ? '<p class="plot mut">Hämtar handlingen …</p>' : ''}</div>
     ${f.wish ? '' : `<label class="sw"><span><b>Rippad till datorn</b><small>${f.ripped ? 'Klar – finns som fil' : 'Kvar att jobba med'}</small></span><input type="checkbox" id="swDig"${f.ripped ? ' checked' : ''}></label>`}
     <dl class="facts">${fact('Regi', (f.directors || []).length && `<span class="tags">${tags(f.directors, 'd')}</span>`)}${fact('Skådespelare', list(f.cast))}${fact('Manus', list(f.writers))}${fact('Musik', list(f.composers))}${fact('Språk', list(f.langs))}${fact('Land', list(f.countries))}${fact('Serie', (f.series || []).length && `<span class="tags">${tags(f.series, 's')}</span>`)}${fact('Studio', list((f.studios || []).slice(0, 3)))}${fact('Plats', f.shelf ? `<button class="tag" data-shelf="${esc(f.shelf)}">${esc(f.shelf)}</button>` : '')}${fact('EAN', (f.eans || []).map(esc).join(', '))}${fact('Anteckning', esc(f.note))}</dl>
     <div class="row">${f.wish ? `<button class="btn ok" data-bought="${esc(f.id)}">Köpt – flytta till hyllan</button>` : ''}<a class="btn" href="${esc(imdbUrl(f))}" target="_blank" rel="noopener">Öppna på IMDb</a><button class="btn" data-edit="${esc(f.id)}">Redigera</button></div>
@@ -192,13 +195,13 @@ function filmSheet(f, refresh) {
     <div class="row" style="margin-top:8px"><button class="btn ghost" data-del="${esc(f.id)}" style="color:var(--warn)">Ta bort</button></div>`;
   if (refresh) { const y = sheet.scrollTop; $('#sheetBody').innerHTML = html; sheet.scrollTop = y; } else openSheet(html);
   $('#swDig')?.addEventListener('change', (e) => { update(f.id, { ripped: e.target.checked }); e.target.closest('.sw').querySelector('small').textContent = e.target.checked ? 'Klar – finns som fil' : 'Kvar att jobba med'; });
-  if (f.wd && (f.wiki?.sv || f.wiki?.en)) {
+  if (f.wd) {
     plot(f).then((p) => {
       const el = $('#plot'); if (!el || sheetFilm !== f.id) return;
       if (!p.text) { el.innerHTML = ''; return; }
       const long = p.text.length > 420;
       el.innerHTML = `<h4 class="ph">${p.isPlot ? 'Handling' : 'Om filmen'}</h4><p class="plot${long ? ' clamp' : ''}" id="plotText"></p>${long ? '<button class="more" data-act="more">Läs mer</button>' : ''}
-        <p class="small">Från <a href="${esc(p.url)}" target="_blank" rel="noopener">${p.lang === 'sv' ? 'svenska' : 'engelska'} Wikipedia</a> (CC BY-SA 4.0)</p>`;
+        <p class="small">${p.lang !== p.want ? `Finns inte på ${esc(LANGS[p.want])} – visas på ${esc(LANGS[p.lang])}. ` : ''}Från <a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(LANGS[p.lang] || p.lang)} Wikipedia</a> (CC BY-SA 4.0)</p>`;
       $('#plotText').textContent = p.text;
     }).catch(() => { const el = $('#plot'); if (el) el.innerHTML = '<p class="small">Kunde inte hämta handlingen just nu.</p>'; });
   }
@@ -283,7 +286,7 @@ function pickSug(c, others = []) {
   dupeHint();
 }
 // Säker träff: titeln stämmer exakt (svensk eller originaltitel)
-const sure = (list, q) => { const n = norm(q), hits = list.filter((c) => norm(c.title) === n || norm(c.otitle) === n); return hits.length >= 1 ? hits[0] : null; };
+const sure = (list, q) => { const n = norm(q); return list.find((c) => [c.title, c.otitle, ...(c.names || [])].some((t) => norm(t) === n)) || null; };
 function showSugs(list, q, err, lead = '') {
   $('#sug').innerHTML = err ? `<p class="hint err">Sökningen fungerade inte: ${esc(err)}. Testa under Mer → Testa anslutningen.</p>`
     : !list.length ? `<p class="hint">Hittade ingen film som heter "${esc(q)}". Prova originaltiteln (ofta engelsk) eller klistra in IMDb-länken.</p>`
@@ -486,6 +489,13 @@ document.addEventListener('click', async (e) => {
       for (const f of own()) { enrichSeen.delete(f.id); update(f.id, { wdAt: null }); queueEnrich({ ...f, wdAt: null }); }
       return toast('Hämtar filmfakta i bakgrunden');
   }
+});
+document.addEventListener('change', (e) => {
+  if (e.target.id !== 'langSel') return;
+  ui.lang = e.target.value; saveUi(); setLang(ui.lang);
+  // Hämta om filmfakta så att språk, länder och genrer får nya namn
+  for (const f of films) { enrichSeen.delete(f.id); update(f.id, { wdAt: null }); queueEnrich({ ...f, wdAt: null }); }
+  toast(`Filminfo visas nu på ${LANGS[getLang()]} – uppdateras i bakgrunden`);
 });
 document.addEventListener('input', (e) => {
   if (e.target.id === 'q') { ui.q = e.target.value; const ean = eanOk(ui.q); if (ean) { handleEan(ean); } render(); }
