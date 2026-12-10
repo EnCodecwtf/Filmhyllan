@@ -3,15 +3,17 @@ import { initializeApp } from 'firebase/app';
 import { getAuth, connectAuthEmulator, onAuthStateChanged, signInAnonymously, signInWithEmailAndPassword, signOut, linkWithCredential, EmailAuthProvider } from 'firebase/auth';
 import { initializeFirestore, connectFirestoreEmulator, persistentLocalCache, collection, doc, onSnapshot, setDoc, updateDoc, deleteDoc, getDoc, getDocs, writeBatch } from 'firebase/firestore';
 
-const app = initializeApp({
+// Saknas inställningarna visar appen ett meddelande i stället för att krascha
+export const configured = !!import.meta.env.VITE_FIREBASE_API_KEY;
+const app = configured && initializeApp({
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
   authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
   projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
   appId: import.meta.env.VITE_FIREBASE_APP_ID,
 });
-export const auth = getAuth(app);
-const fs = initializeFirestore(app, { localCache: persistentLocalCache() });
-if (import.meta.env.VITE_EMULATOR === '1') {
+export const auth = configured ? getAuth(app) : null;
+const fs = configured ? initializeFirestore(app, { localCache: persistentLocalCache() }) : null;
+if (configured && import.meta.env.VITE_EMULATOR === '1') {
   connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
   connectFirestoreEmulator(fs, '127.0.0.1', 8080);
 }
@@ -31,6 +33,7 @@ let uid = null;
 const col = () => collection(fs, 'users', uid, 'films');
 
 export function watchUser(cb) {
+  if (!configured) return cb(null, 'config');
   onAuthStateChanged(auth, (u) => {
     if (!u) { uid = null; cb(null); signInAnonymously(auth).catch(() => cb(null, 'offline')); return; }
     if (uid === u.uid) return cb(u, 'same');

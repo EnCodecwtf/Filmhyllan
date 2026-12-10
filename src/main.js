@@ -4,6 +4,7 @@ import { BarcodeScanner, BarcodeFormat } from '@capacitor-mlkit/barcode-scanning
 import * as db from './store.js';
 import { searchTitle, enrich, members, norm } from './wikidata.js';
 import { buildCollections } from './collections.js';
+import * as billing from './billing.js';
 
 const FREE_LIMIT = 50;
 const $ = (s, r = document) => r.querySelector(s);
@@ -19,7 +20,7 @@ const ICON = {
 };
 
 /* ---------- tillstånd ---------- */
-let films = [], byId = new Map(), user = null, pro = false, loaded = false, unsub = null;
+let films = [], byId = new Map(), user = null, pro = billing.cachedPro(), grantPro = false, loaded = false, unsub = null;
 const ui = { tab: 'hylla', q: '', filter: 'all', shelf: '', sort: 'title', view: 'grid', col: null, lastShelf: '' };
 try { Object.assign(ui, JSON.parse(localStorage.getItem('fh.ui') || '{}'), { col: null, q: '' }); } catch { /* inget sparat */ }
 const saveUi = () => { try { localStorage.setItem('fh.ui', JSON.stringify({ filter: ui.filter, shelf: ui.shelf, sort: ui.sort, view: ui.view, lastShelf: ui.lastShelf })); } catch { /* ok */ } };
@@ -146,6 +147,9 @@ function viewMore() {
       ${decs.length ? `<h2 style="font-size:19px;margin:18px 0 8px">Per årtionde</h2><div class="bars">${decs.map(([d, v]) => bar(d + '-tal', v, dmax)).join('')}</div>` : ''}
       ${all.length ? `<p class="small" style="margin:12px 0 0">${Math.round((dig / n) * 100)} % av samlingen är rippad till datorn.</p>` : ''}
     </div>
+    <div class="card"><h2>${pro ? 'Fullversion' : 'Gratisversion'}</h2>
+      <p class="lead">${pro ? 'Tack för ditt stöd! Du kan ha obegränsat antal filmer.' : `Upp till ${FREE_LIMIT} filmer på hyllan. Fullversionen är ett engångsköp – inga prenumerationer.`}</p>
+      ${pro ? '' : '<div class="row" style="margin-top:12px"><button class="btn pri" data-act="buy">Köp fullversion</button><button class="btn" data-act="restore">Återställ köp</button></div>'}</div>
     <div class="card"><h2>Ditt konto</h2>
       <p class="lead" id="acctText">${!user ? 'Ansluter…' : anon ? 'Samlingen sparas i telefonen och säkerhetskopieras. Koppla en e-post för att kunna hämta den på en ny telefon.' : 'Inloggad som ' + esc(user.email) + '. Samlingen finns på alla telefoner där du loggar in.'}</p>
       ${anon ? `<form id="acctForm" class="fm" style="margin-top:12px"><input class="inp" name="email" type="email" placeholder="E-post" autocomplete="email" required><input class="inp" name="password" type="password" placeholder="Lösenord (minst 6 tecken)" autocomplete="new-password" minlength="6" required><div class="err" id="authErr"></div><div class="row"><button class="btn pri" value="link">Koppla e-post</button><button class="btn" value="in">Logga in</button></div></form>` : user ? '<div class="row" style="margin-top:12px"><button class="btn" data-act="logout">Logga ut</button></div>' : ''}
@@ -249,7 +253,7 @@ async function submitForm(e) {
 /* ---------- spara ---------- */
 async function saveFilm(f) {
   if (!f.id && !f.wish && !pro && own().length >= FREE_LIMIT) {
-    openSheet(`<h3>Gratisversionen är full</h3><p class="sub">Du har ${FREE_LIMIT} filmer på hyllan. Fullversionen med obegränsat antal filmer kommer snart att kunna köpas i appen. Önskelistan kan du fortsätta använda.</p><div class="row" style="margin-top:14px"><button class="btn" data-act="close">Okej</button></div>`);
+    proSheet(`Du har ${FREE_LIMIT} filmer på hyllan – gratisversionens gräns.`);
     return null;
   }
   const id = f.id || db.newId();
@@ -343,6 +347,8 @@ document.addEventListener('click', async (e) => {
     return;
   }
   switch (d.act) {
+    case 'buy': return buyPro(t);
+    case 'restore': { t.disabled = true; const v = await billing.restore(); setPro(v || grantPro); toast(v ? 'Fullversionen är återställd' : 'Hittade inget köp på det här Google-kontot'); return; }
     case 'add': return formSheet({});
     case 'addwish': return formSheet({ wish: true });
     case 'close': return closeSheet();
@@ -401,6 +407,24 @@ const authMsg = (e) => ({
   'auth/network-request-failed': 'Ingen internetanslutning.',
 })[e.code] || 'Något gick fel (' + (e.code || e.message) + ')';
 
+async function proSheet(why) {
+  openSheet(`<h3>Filmhyllan Fullversion</h3><p class="sub">${esc(why)}</p>
+    <ul class="small" style="font-size:15px;color:var(--ink);padding-left:20px;margin:14px 0"><li>Obegränsat antal filmer</li><li>Ett engångsköp – ingen prenumeration</li><li>Gäller på alla dina Android-enheter med samma Google-konto</li></ul>
+    <div class="row"><button class="btn pri" data-act="buy" id="buyBtn">Köp fullversion</button><button class="btn" data-act="restore">Återställ köp</button></div>
+    <div class="row" style="margin-top:8px"><button class="btn ghost" data-act="close">Inte nu</button></div>`);
+  const p = await billing.price();
+  if (p && $('#buyBtn')) $('#buyBtn').textContent = 'Köp fullversion – ' + p;
+}
+async function buyPro(btn) {
+  btn.disabled = true;
+  const r = await billing.buy();
+  btn.disabled = false;
+  if (r === 'ok') { setPro(true); closeSheet(); toast('Tack! Fullversionen är upplåst'); }
+  else if (r === 'pending') toast('Köpet väntar på betalning – det låses upp när det är klart');
+  else if (r !== 'cancel') toast(r);
+}
+function setPro(v) { pro = !!v; render(); }
+
 function go(tab) { ui.tab = tab; ui.col = null; closeSheet(); render(); scrollTo(0, 0); }
 function toast(msg, act, fn) {
   document.querySelector('.toast')?.remove();
@@ -423,6 +447,7 @@ if (Capacitor.isNativePlatform()) {
 /* ---------- start ---------- */
 render();
 db.watchUser(async (u, how) => {
+  if (how === 'config') { $('#view').innerHTML = '<div class="empty"><h3>Appen är inte färdigkonfigurerad</h3><p>Firebase-inställningarna saknas i den här versionen. Lägg in dem i .env.production och bygg om appen.</p></div>'; return; }
   if (how === 'offline') { toast('Ingen anslutning – försöker igen nästa gång du öppnar appen'); return; }
   user = u;
   if (!u || how === 'same') return render();
@@ -431,5 +456,5 @@ db.watchUser(async (u, how) => {
     byId = new Map(list.map((f) => [f.id, f])); films = list; loaded = true; render();
     for (const f of list) queueEnrich(f);
   }, () => { loaded = true; render(); toast('Kunde inte läsa samlingen'); });
-  pro = await db.isPro(); render();
+  grantPro = await db.isPro(); setPro((await billing.checkPro()) || grantPro);
 });

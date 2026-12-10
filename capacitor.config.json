@@ -1,5 +1,9 @@
 {
   "appId": "se.filmhyllan.app",
   "appName": "Filmhyllan",
-  "webDir": "dist"
+  "webDir": "dist",
+  "plugins": {
+    "SplashScreen": { "launchShowDuration": 600, "backgroundColor": "#0d0e12", "showSpinner": false },
+    "StatusBar": { "overlaysWebView": false, "style": "DARK", "backgroundColor": "#0d0e12" }
+  }
 }
