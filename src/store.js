@@ -1,0 +1,77 @@
+// Firebase: konto och lagring. Samlingen sparas i telefonen och synkas i bakgrunden.
+import { initializeApp } from 'firebase/app';
+import { getAuth, connectAuthEmulator, onAuthStateChanged, signInAnonymously, signInWithEmailAndPassword, signOut, linkWithCredential, EmailAuthProvider } from 'firebase/auth';
+import { initializeFirestore, connectFirestoreEmulator, persistentLocalCache, collection, doc, onSnapshot, setDoc, updateDoc, deleteDoc, getDoc, getDocs, writeBatch } from 'firebase/firestore';
+
+const app = initializeApp({
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
+  appId: import.meta.env.VITE_FIREBASE_APP_ID,
+});
+export const auth = getAuth(app);
+const fs = initializeFirestore(app, { localCache: persistentLocalCache() });
+if (import.meta.env.VITE_EMULATOR === '1') {
+  connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+  connectFirestoreEmulator(fs, '127.0.0.1', 8080);
+}
+
+const ref = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x.id === 'string' && typeof x.l === 'string').slice(0, 8).map((x) => ({ id: x.id.slice(0, 20), l: x.l.slice(0, 120) })) : []);
+// Exakt de fält som firestore.rules tillåter
+export const clean = (f) => ({
+  title: String(f.title).slice(0, 300), year: f.year || null, format: ['DVD', 'Blu-ray', 'UHD'].includes(f.format) ? f.format : 'DVD',
+  eans: (f.eans || []).slice(0, 20), imdb_id: f.imdb_id || null, digital: !!f.digital, wish: !!f.wish,
+  note: String(f.note || '').slice(0, 500), added: f.added || Date.now(),
+  wd: f.wd || null, wdAt: f.wdAt || null, otitle: f.otitle ? String(f.otitle).slice(0, 300) : null,
+  series: ref(f.series), studios: ref(f.studios), genres: ref(f.genres), directors: ref(f.directors), kinds: ref(f.kinds),
+});
+
+let uid = null;
+const col = () => collection(fs, 'users', uid, 'films');
+
+export function watchUser(cb) {
+  onAuthStateChanged(auth, (u) => {
+    if (!u) { uid = null; cb(null); signInAnonymously(auth).catch(() => cb(null, 'offline')); return; }
+    if (uid === u.uid) return cb(u, 'same');
+    uid = u.uid; cb(u);
+  });
+}
+export function watchFilms(cb, onErr) {
+  return onSnapshot(col(), (s) => cb(s.docs.map((d) => ({ ...d.data(), id: d.id }))), onErr);
+}
+export async function isPro() {
+  try { return !!(await getDoc(doc(fs, 'pro', uid))).data()?.active; } catch { return false; }
+}
+// Skrivningar väntar inte på nätet: de sparas i telefonen direkt och skickas när nätet finns.
+export function newId() { return doc(col()).id; }
+export function put(id, f) { return setDoc(doc(col(), id), clean(f)); }
+export function patch(id, part) { return updateDoc(doc(col(), id), part); }
+export function remove(id) { return deleteDoc(doc(col(), id)); }
+
+// Gemensam katalog streckkod -> film. Första kopplingen vinner.
+export async function catalogGet(ean) {
+  const d = await getDoc(doc(fs, 'catalog', ean));
+  return d.exists() ? d.data() : null;
+}
+export async function catalogAdd(ean, f) {
+  try {
+    const r = doc(fs, 'catalog', ean);
+    if ((await getDoc(r)).exists()) return;
+    await setDoc(r, { title: f.title, year: f.year || null, format: f.format, imdb_id: f.imdb_id || null, wd: f.wd || null, by: uid, added: Date.now() });
+  } catch { /* finns redan eller offline */ }
+}
+
+export async function linkEmail(email, pw) {
+  await linkWithCredential(auth.currentUser, EmailAuthProvider.credential(email, pw));
+}
+// Logga in på ett befintligt konto och ta med filmerna från den här telefonen
+export async function login(email, pw, localFilms, norm) {
+  const cred = await signInWithEmailAndPassword(auth, email, pw);
+  if (!localFilms.length) return;
+  const c = collection(fs, 'users', cred.user.uid, 'films');
+  const have = new Set((await getDocs(c)).docs.map((d) => norm(d.data().title) + '|' + (d.data().year || '')));
+  const batch = writeBatch(fs);
+  for (const f of localFilms) if (!have.has(norm(f.title) + '|' + (f.year || ''))) batch.set(doc(c), clean(f));
+  await batch.commit();
+}
+export const logout = () => signOut(auth);

@@ -3,6 +3,16 @@
 Android-app för att hålla koll på sin DVD- och Blu-ray-samling. Skanna streckkoden, se direkt om du har filmen,
 få titel, år, omslag och IMDb-länk automatiskt, och markera vilka filmer som är inlagda digitalt.
 
+## Flikar
+
+- **Hyllan** – alla filmer som fodral eller lista, sök, filter (digitala, format) och sortering.
+- **Samlingar** – sorteras automatiskt: Disney Klassiker, Pixar, Marvel med flera, filmserier (t.ex. James Bond),
+  regissörer, genrer, årtionden och smarta samlingar (t.ex. "Inte digitaliserade"). Serier visar "Du har 2 av 25"
+  och vilka filmer som saknas.
+- **Skanna** – den röda knappen. Har du filmen, står den på önskelistan, eller är den ny?
+- **Önskelista** – filmer du vill ha. "Köpt" flyttar dem till hyllan.
+- **Mer** – statistik, konto, säkerhetskopia och import.
+
 ## Delar
 
 | Del | Var | Vad |
@@ -37,8 +47,7 @@ Gratis upp till 50 filmer (kontrolleras i appen). Fullversionen läses från `pr
    - Build → Authentication → Get started. Slå på **Anonymous** och **Email/Password**.
    - Build → Firestore Database → Create database. Klistra in innehållet i `firestore.rules` under fliken Rules och tryck Publish.
    - Project settings → General → Your apps → lägg till en **Web app** och kopiera värdena.
-2. **GitHub:** Settings → Secrets and variables → Actions → *Variables*. Lägg till `FIREBASE_API_KEY`,
-   `FIREBASE_AUTH_DOMAIN`, `FIREBASE_PROJECT_ID` och `FIREBASE_APP_ID`.
+2. Lägg in värdena i `.env.production` (de är publika, det är `firestore.rules` som skyddar datan).
 3. Varje push till `main` bygger en APK. Ladda ner den under Actions → senaste körningen → *filmhyllan-apk*.
 
 ## Testa på datorn
@@ -53,3 +62,9 @@ testserver (`npx firebase-tools emulators:start --only auth,firestore --project 
 - Katalogen kan få felaktiga poster (första kopplingen vinner). En rapportknapp eller granskning behövs när appen växer.
 - Byt `appId` i `capacitor.config.json` till en domän ni äger innan första uppladdningen till Google Play – den går inte att ändra sedan.
 - Släppbygge (signerad AAB) och Google Play Billing är nästa steg.
+
+## Se hur många användare du har
+
+- **Firebase-konsolen → Authentication → Users**: alla konton (anonyma och med e-post) med datum för senaste inloggning.
+- **Firebase-konsolen → Firestore → Usage**: hur mycket databasen används per dag.
+- **Google Play Console → Statistik**: installationer, aktiva enheter och köp, när appen ligger där.

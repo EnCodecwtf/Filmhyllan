@@ -1,33 +1,32 @@
-import { initializeApp } from 'firebase/app';
-import { getAuth, connectAuthEmulator, onAuthStateChanged, signInAnonymously, signInWithEmailAndPassword, signOut, linkWithCredential, EmailAuthProvider } from 'firebase/auth';
-import { initializeFirestore, connectFirestoreEmulator, persistentLocalCache, collection, doc, onSnapshot, setDoc, updateDoc, deleteDoc, getDoc, getDocs, writeBatch } from 'firebase/firestore';
 import { Capacitor } from '@capacitor/core';
+import { App } from '@capacitor/app';
 import { BarcodeScanner, BarcodeFormat } from '@capacitor-mlkit/barcode-scanning';
+import * as db from './store.js';
+import { searchTitle, enrich, members, norm } from './wikidata.js';
+import { buildCollections } from './collections.js';
 
-// Firebase-inställningarna är publika (de skyddas av reglerna i firestore.rules)
-const fb = initializeApp({
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
-  appId: import.meta.env.VITE_FIREBASE_APP_ID,
-});
-const auth = getAuth(fb);
-// Samlingen sparas i telefonen och synkas i bakgrunden – fungerar utan internet
-const fs = initializeFirestore(fb, { localCache: persistentLocalCache() });
 const FREE_LIMIT = 50;
-// Bara vid test på datorn: VITE_EMULATOR=1 kopplar mot Firebases lokala testserver
-if (import.meta.env.VITE_EMULATOR === '1') {
-  connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
-  connectFirestoreEmulator(fs, '127.0.0.1', 8080);
-}
-
-const $ = (s) => document.querySelector(s);
+const $ = (s, r = document) => r.querySelector(s);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/^(the|a|an|en|ett)\s+/, '').replace(/[^a-z0-9]+/g, ' ').trim();
+const ICON = {
+  search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+  grid: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="9" rx="1"/><rect x="3" y="15" width="7" height="6" rx="1"/><rect x="14" y="15" width="7" height="6" rx="1"/></svg>',
+  list: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>',
+  check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5 9-10"/></svg>',
+  ok: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m7.5 12 3 3 6-6"/></svg>',
+  no: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><path d="M12 7v6M12 17h.01"/></svg>',
+  back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>',
+};
 
-let films = new Map(), filter = 'all', hitId = null, loaded = false, user = null, isPro = false, unsub = null;
+/* ---------- tillstånd ---------- */
+let films = [], byId = new Map(), user = null, pro = false, loaded = false, unsub = null;
+const ui = { tab: 'hylla', q: '', filter: 'all', sort: 'title', view: 'grid', col: null };
+try { Object.assign(ui, JSON.parse(localStorage.getItem('fh.ui') || '{}'), { col: null, q: '' }); } catch { /* inget sparat */ }
+const saveUi = () => { try { localStorage.setItem('fh.ui', JSON.stringify({ filter: ui.filter, sort: ui.sort, view: ui.view })); } catch { /* ok */ } };
+const own = () => films.filter((f) => !f.wish);
+const wishes = () => films.filter((f) => f.wish);
 
-/* ---------- EAN ---------- */
+/* ---------- hjälp ---------- */
 function eanOk(c) {
   c = String(c || '').replace(/\D/g, '');
   if (c.length === 12) c = '0' + c;
@@ -36,252 +35,390 @@ function eanOk(c) {
   const s = d.reverse().reduce((a, n, i) => a + n * (i % 2 ? 1 : 3), 0);
   return (10 - (s % 10)) % 10 === last ? c : null;
 }
-const byEan = (e) => [...films.values()].find((f) => (f.eans || []).includes(e));
-const imdbUrl = (f) => f.imdb_id ? `https://www.imdb.com/title/${f.imdb_id}/` : 'https://www.imdb.com/find/?s=tt&q=' + encodeURIComponent(f.title + (f.year ? ' ' + f.year : ''));
+// Färg från titeln (gyllene vinkeln sprider färgerna jämnt)
+const hue = (s) => { let h = 2166136261; for (const ch of String(s)) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0; return Math.round((h % 1000) * 137.508) % 360; };
+const imdbUrl = (f) => (f.imdb_id ? `https://www.imdb.com/title/${f.imdb_id}/` : 'https://www.imdb.com/find/?s=tt&q=' + encodeURIComponent(f.title + (f.year ? ' ' + f.year : '')));
+const fmt = (f) => (f === 'UHD' ? '4K UHD' : f || 'DVD');
+const byTitle = (a, b) => norm(a.title).localeCompare(norm(b.title), 'sv');
 
-/* ---------- data ---------- */
-const filmsCol = () => collection(fs, 'users', user.uid, 'films');
+// Ett genererat fodral: färg från titeln, band efter format
+function cover(f, cls = '') {
+  const t = String(f.title || ''), len = t.length > 26 ? ' t-xl' : t.length > 14 ? ' t-long' : '';
+  const band = f.format === 'Blu-ray' ? '<span class="band Blu-ray">Blu-ray</span>' : f.format === 'UHD' ? '<span class="band UHD">4K Ultra HD</span>' : '<span class="dvd">DVD</span>';
+  return `<div class="cv ${cls}${len}${f.wish ? ' wish' : ''}" style="--h:${hue(t)}" aria-hidden="true">${band}<span class="ct">${esc(t)}</span>${f.year ? `<span class="cy">${esc(f.year)}</span>` : ''}${f.digital && !f.wish ? `<span class="dg">${ICON.check}</span>` : ''}</div>`;
+}
+const tile = (f) => `<button class="it" data-film="${esc(f.id)}">${cover(f)}<span class="nm">${esc(f.title)}</span>${f.year ? `<span class="yr">${esc(f.year)}</span>` : ''}</button>`;
+const row = (f) => `<li><button class="li" data-film="${esc(f.id)}">${cover(f, 'xs')}<span class="tx"><span class="nm">${esc(f.title)}</span><br><span class="mt">${[f.year, fmt(f.format)].filter(Boolean).map(esc).join(' · ')}</span></span>${f.wish ? '' : `<span class="badge${f.digital ? ' on' : ''}">${f.digital ? 'Digital' : 'Ej digital'}</span>`}</button></li>`;
 
-function listen() {
-  unsub?.(); films = new Map(); loaded = false; render();
-  unsub = onSnapshot(filmsCol(), (snap) => {
-    films = new Map(snap.docs.map((d) => [d.id, { ...d.data(), id: d.id }]));
-    loaded = true; render();
-  }, () => { loaded = true; render(); toast('Kunde inte läsa samlingen'); });
-  getDoc(doc(fs, 'pro', user.uid)).then((d) => { isPro = !!d.data()?.active; render(); }).catch(() => {});
-}
-
-const clean = (f) => ({
-  title: String(f.title).slice(0, 300), year: f.year || null, format: f.format || 'DVD', eans: f.eans || [],
-  imdb_id: f.imdb_id || null, digital: !!f.digital, note: String(f.note || '').slice(0, 500), added: f.added || Date.now(),
-});
-async function save(f) {
-  if (!f.id && !isPro && films.size >= FREE_LIMIT) {
-    showMsg('Gratisversionen är full', `Du har ${FREE_LIMIT} filmer. Fullversionen med obegränsat antal filmer kommer snart att kunna köpas i appen.`);
-    return null;
-  }
-  const ref = f.id ? doc(filmsCol(), f.id) : doc(filmsCol());
-  const data = { ...clean(f), id: ref.id };
-  films.set(ref.id, data); render();
-  // Väntar inte på servern: skrivningen sparas i telefonen direkt och skickas när nätet finns
-  setDoc(ref, clean(f)).catch((e) => toast('Kunde inte spara: ' + e.code));
-  for (const ean of data.eans) contribute(ean, data);
-  return data;
-}
-async function remove(f) {
-  films.delete(f.id); render();
-  deleteDoc(doc(filmsCol(), f.id)).catch(() => toast('Kunde inte ta bort'));
-  toast(`"${f.title}" borttagen`, 'Ångra', () => setDoc(doc(filmsCol(), f.id), clean(f)));
-}
-// Gemensam katalog streckkod -> film. Första kopplingen vinner (reglerna tillåter bara att skapa, inte ändra).
-async function contribute(ean, f) {
-  try {
-    const ref = doc(fs, 'catalog', ean);
-    if ((await getDoc(ref)).exists()) return;
-    await setDoc(ref, { title: f.title, year: f.year || null, format: f.format, imdb_id: f.imdb_id || null, by: user.uid, added: Date.now() });
-  } catch {}
-}
-async function lookupEan(ean) {
-  const d = await getDoc(doc(fs, 'catalog', ean));
-  return d.exists() ? d.data() : null;
-}
-// Titel -> filmer på Wikidata (fri data, får användas kommersiellt). Anropas direkt från telefonen.
-async function searchTitle(q, year) {
-  const api = 'https://www.wikidata.org/w/api.php?origin=*&format=json&';
-  const r = await fetch(api + new URLSearchParams({ action: 'wbsearchentities', search: q, language: 'sv', uselang: 'sv', type: 'item', limit: '15' }));
-  const ids = ((await r.json()).search || []).map((x) => x.id);
-  if (!ids.length) return [];
-  const r2 = await fetch(api + new URLSearchParams({ action: 'wbgetentities', ids: ids.join('|'), props: 'labels|descriptions|claims', languages: 'sv|en|mul' }));
-  const ents = (await r2.json()).entities || {};
-  const out = [];
-  for (const id of ids) {
-    const e = ents[id]; if (!e) continue;
-    const imdb = (e.claims?.P345 || []).map((c) => c.mainsnak?.datavalue?.value).find((v) => /^tt\d+$/.test(v || ''));
-    if (!imdb) continue; // bara filmer/serier med IMDb-id
-    const ys = (e.claims?.P577 || []).map((c) => +String(c.mainsnak?.datavalue?.value?.time || '').slice(1, 5)).filter((y) => y > 1880);
-    const L = (k) => e.labels?.[k]?.value;
-    out.push({ title: L('sv') || L('mul') || L('en') || q, year: ys.length ? Math.min(...ys) : null, imdb_id: imdb, desc: e.descriptions?.sv?.value || e.descriptions?.en?.value || '' });
-  }
-  if (year) out.sort((a, b) => Number(b.year === year) - Number(a.year === year));
-  return out.slice(0, 6);
-}
-
-/* ---------- lista ---------- */
+/* ---------- vyer ---------- */
 function render() {
-  const all = [...films.values()], q = $('#q').value.trim(), nq = norm(q), dq = q.replace(/\D/g, '');
-  let a = all.filter((f) => filter === 'all' || (filter === 'dig') === !!f.digital);
-  if (q) a = a.filter((f) => norm(`${f.title} ${f.year || ''} ${f.note || ''}`).includes(nq) || (dq.length >= 4 && (f.eans || []).some((e) => e.includes(dq))));
-  const s = $('#sort').value, byT = (x, y) => norm(x.title).localeCompare(norm(y.title), 'sv');
-  a.sort(s === 'new' ? (x, y) => (y.added || 0) - (x.added || 0) : s === 'year' ? (x, y) => (y.year || 0) - (x.year || 0) || byT(x, y) : byT);
+  const v = $('#view');
+  document.querySelectorAll('.tab[data-tab]').forEach((t) => t.setAttribute('aria-current', t.dataset.tab === ui.tab ? 'page' : 'false'));
+  const html = ui.tab === 'samlingar' ? (ui.col ? viewCollection() : viewCollections()) : ui.tab === 'onskelista' ? viewWish() : ui.tab === 'mer' ? viewMore() : viewShelf();
+  const keepFocus = document.activeElement?.id === 'q';
+  v.innerHTML = `<div class="view">${html}</div>`;
+  if (keepFocus) { const q = $('#q'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+}
+
+function viewShelf() {
+  const all = own();
+  if (loaded && !all.length) return `<div class="hd"><h1>Hyllan</h1></div>${emptyShelf()}`;
   const dig = all.filter((f) => f.digital).length;
-  $('#stats').innerHTML = `<b>${all.length}</b> filmer · <b>${dig}</b> digitala${isPro ? '' : ` · gratis ${Math.min(all.length, FREE_LIMIT)}/${FREE_LIMIT}`}`;
-  $('#list').innerHTML = a.length ? a.map((f) => `<li class="f${f.id === hitId ? ' hit' : ''}" data-id="${esc(f.id)}"><span class="sp ${esc(f.format)}"></span>
-    <span class="nopos"></span>
-    <div><div class="t">${esc(f.title)}</div><div class="meta">${f.year ? `<span>${esc(f.year)}</span>` : ''}<span>${f.format === 'UHD' ? '4K UHD' : esc(f.format || 'DVD')}</span>${(f.eans || []).length ? `<span>EAN ${esc(f.eans.join(', '))}</span>` : ''}${f.note ? `<span>${esc(f.note)}</span>` : ''}</div></div>
-    <div class="acts"><button class="dig" data-a="dig" aria-pressed="${!!f.digital}">${f.digital ? '✓ Digital' : 'Ej digital'}</button><a class="ic imdb" href="${esc(imdbUrl(f))}" target="_blank" rel="noopener">IMDb</a><button class="ic" data-a="edit" aria-label="Redigera ${esc(f.title)}">✎</button></div></li>`).join('')
-    : `<li class="empty">${!loaded && !all.length ? 'Laddar…' : all.length ? 'Inget matchar sökningen.' : 'Hyllan är tom. Skanna en streckkod för att börja.'}</li>`;
+  const nq = norm(ui.q), dq = ui.q.replace(/\D/g, '');
+  let a = all.filter((f) => ui.filter === 'all' || (ui.filter === 'dig' ? f.digital : ui.filter === 'nodig' ? !f.digital : f.format === ui.filter));
+  if (ui.q) a = a.filter((f) => norm(`${f.title} ${f.otitle || ''} ${f.year || ''} ${f.note || ''} ${(f.directors || []).map((d) => d.l).join(' ')}`).includes(nq) || (dq.length >= 4 && (f.eans || []).some((e) => e.includes(dq))));
+  a.sort(ui.sort === 'new' ? (x, y) => (y.added || 0) - (x.added || 0) : ui.sort === 'year' ? (x, y) => (y.year || 0) - (x.year || 0) || byTitle(x, y) : byTitle);
+  const chip = (k, l) => `<button class="chip" data-filter="${k}" aria-pressed="${ui.filter === k}">${l}</button>`;
+  return `<div class="hd"><div><h1>Hyllan</h1><p class="lead">${loaded ? `<b>${all.length}</b> filmer · <b>${all.length ? Math.round((dig / all.length) * 100) : 0} %</b> digitala${pro ? '' : ` · gratis ${Math.min(all.length, FREE_LIMIT)}/${FREE_LIMIT}`}` : 'Hämtar din samling…'}</p></div></div>
+    <div class="search">${ICON.search}<input class="inp" id="q" type="search" placeholder="Sök titel, regissör, år eller EAN" value="${esc(ui.q)}" autocomplete="off" aria-label="Sök i hyllan"></div>
+    <div class="chips" role="group" aria-label="Filter">${chip('all', 'Alla')}${chip('nodig', 'Ej digitala')}${chip('dig', 'Digitala')}${chip('DVD', 'DVD')}${chip('Blu-ray', 'Blu-ray')}${chip('UHD', '4K')}</div>
+    <div class="tools"><select id="sort" aria-label="Sortera"><option value="title"${ui.sort === 'title' ? ' selected' : ''}>A–Ö</option><option value="new"${ui.sort === 'new' ? ' selected' : ''}>Senast tillagda</option><option value="year"${ui.sort === 'year' ? ' selected' : ''}>Nyast först</option></select>
+      <span class="seg" role="group" aria-label="Visning"><button data-view="grid" aria-pressed="${ui.view === 'grid'}" aria-label="Fodral">${ICON.grid}</button><button data-view="list" aria-pressed="${ui.view === 'list'}" aria-label="Lista">${ICON.list}</button></span></div>
+    ${a.length ? (ui.view === 'grid' ? `<div class="grid">${a.map(tile).join('')}</div>` : `<ul class="list">${a.map(row).join('')}</ul>`)
+      : `<div class="note">${ui.q ? `Ingen film matchar "${esc(ui.q)}".` : 'Inga filmer i det här filtret.'}</div>`}
+    <div class="row" style="margin-top:22px"><button class="btn ghost" data-act="add">Lägg till för hand</button></div>`;
+}
+function emptyShelf() {
+  const demo = ['Hyllan', 'är', 'tom', 'än'].map((t, i) => cover({ title: t, format: ['DVD', 'Blu-ray', 'DVD', 'UHD'][i] })).join('');
+  return `<div class="empty"><div class="shelf">${demo}</div><h3>Börja med en film</h3><p>Tryck på den röda knappen och rikta kameran mot streckkoden på baksidan av fodralet.</p>
+    <div class="row" style="max-width:420px;margin:0 auto"><button class="btn pri" data-act="scan">Skanna första filmen</button><button class="btn" data-act="add">Skriv in titel</button></div></div>`;
 }
 
-/* ---------- resultatpanel ---------- */
-let found = null;
-function showHit(f, head) {
-  hitId = f.id;
-  $('#res').innerHTML = `<div class="res ok"><h2>${esc(head)}: ${esc(f.title)}</h2><p>${f.year ? esc(f.year) + ' · ' : ''}${f.digital ? 'Finns digitalt på datorn' : 'Inte inlagd digitalt än'}</p><div class="row"><a class="btn" href="${esc(imdbUrl(f))}" target="_blank" rel="noopener">Öppna på IMDb</a><button class="btn" data-r="close">Stäng</button></div></div>`;
-  render();
-  setTimeout(() => document.querySelector('.f.hit')?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 60);
+function viewCollections() {
+  const C = buildCollections(films), all = own();
+  const pending = all.filter((f) => !f.wdAt).length;
+  const card = (c, feat) => `<button class="col${feat ? ' feat' : ''}" data-col="${esc(c.key)}"><div class="fan">${c.films.slice(0, 3).map((f) => cover(f)).join('')}</div><div><div class="nm">${esc(c.title)}</div><div class="mt">${c.films.length} ${c.films.length === 1 ? 'film' : 'filmer'} · ${esc(c.sub)}</div></div></button>`;
+  const sec = (h, list, feat) => (list.length ? `<h2>${h}</h2><div class="cols">${list.map((c) => card(c, feat)).join('')}</div>` : '');
+  const body = sec('Utvalda', C.featured, true) + sec('Filmserier', C.series) + sec('Smarta samlingar', C.smart) + sec('Regissörer', C.directors) + sec('Genrer', C.genres) + sec('Årtionden', C.decades);
+  return `<h1>Samlingar</h1><p class="lead">Sorteras automatiskt – serier, studior, regissörer och genrer.</p>
+    ${pending ? `<div class="note">Hämtar filmfakta för ${pending} ${pending === 1 ? 'film' : 'filmer'}. Samlingarna fylls på av sig själva.</div>` : ''}
+    ${body || `<div class="empty"><h3>Inga samlingar än</h3><p>Lägg till några filmer så sorteras de automatiskt, till exempel i Disney Klassiker eller James Bond.</p></div>`}`;
 }
-function showFound(d) {
-  found = d; hitId = null; render();
-  $('#res').innerHTML = `<div class="res"><h2>Du har inte den här</h2><p>Andra användare har registrerat streckkoden som:</p><div><div class="t" style="font-size:24px;font-weight:700">${esc(d.title)}</div><p>${d.year ? esc(d.year) + ' · ' : ''}${esc(d.format || 'DVD')} · EAN ${esc(d.ean)}</p></div>
-    <div class="row" style="margin-top:12px"><button class="btn pri" data-r="quick">Lägg till i samlingen</button><button class="btn" data-r="edit">Ändra först</button><button class="btn" data-r="close">Stäng</button></div></div>`;
-}
-function showMissing(ean) {
-  found = { ean }; hitId = null; render();
-  $('#res').innerHTML = `<div class="res"><h2>Okänd streckkod</h2><p>Vi hittade ingen film för EAN ${esc(ean)}. Skriv in titeln en gång – sedan känner appen igen den, för dig och för alla andra.</p><div class="row"><button class="btn pri" data-r="edit">Lägg till</button><button class="btn" data-r="close">Stäng</button></div></div>`;
-}
-function showMsg(h, p) { $('#res').innerHTML = `<div class="res"><h2>${esc(h)}</h2><p>${esc(p)}</p><div class="row"><button class="btn" data-r="close">Stäng</button></div></div>`; }
 
-$('#res').addEventListener('click', async (e) => {
-  const b = e.target.closest('[data-r]'); if (!b) return;
-  const r = b.dataset.r;
-  if (r === 'close') { $('#res').innerHTML = ''; hitId = null; render(); }
-  if (r === 'edit') openForm({ title: found?.title || '', year: found?.year, format: found?.format, eans: found?.ean ? [found.ean] : [], imdb_id: found?.imdb_id });
-  if (r === 'quick' && found) {
-    b.disabled = true;
-    const f = await save({ title: found.title, year: found.year, format: found.format || 'DVD', eans: [found.ean], imdb_id: found.imdb_id, digital: false, note: '' });
-    if (f) showHit(f, 'Tillagd');
+const colCache = new Map();
+function findCol(key) { const C = buildCollections(films); return Object.values(C).flat().find((c) => c.key === key); }
+function viewCollection() {
+  const c = findCol(ui.col);
+  if (!c) { ui.col = null; return viewCollections(); }
+  const m = c.query ? colCache.get(c.key) : null;
+  const ownWd = new Set(films.map((f) => f.wd).filter(Boolean)), ownImdb = new Set(films.map((f) => f.imdb_id).filter(Boolean));
+  const missing = Array.isArray(m) ? m.filter((x) => !ownWd.has(x.wd) && !ownImdb.has(x.imdb_id)) : [];
+  const total = Array.isArray(m) && m.length ? Math.max(m.length, c.films.length) : null;
+  if (c.query && !colCache.has(c.key)) loadMembers(c);
+  return `<button class="back" data-act="back">${ICON.back}Samlingar</button><h1>${esc(c.title)}</h1>
+    <p class="lead">${total ? `Du har <b>${c.films.length}</b> av <b>${total}</b>` : `<b>${c.films.length}</b> ${c.films.length === 1 ? 'film' : 'filmer'}`} · ${esc(c.sub)}</p>
+    ${total ? `<div class="prog" style="margin:12px 0 4px"><i style="width:${Math.round((c.films.length / total) * 100)}%"></i></div>` : ''}
+    <div class="grid" style="margin-top:18px">${[...c.films].sort((a, b) => (a.year || 0) - (b.year || 0)).map(tile).join('')}</div>
+    ${c.query ? `<h2>Saknas i samlingen</h2>${m === 'loading' || m === undefined ? '<div class="note">Letar efter fler filmer…</div>' : m === 'error' ? '<div class="note">Kunde inte hämta listan just nu. Försök igen senare.</div>'
+      : missing.length ? `<div>${missing.map((x) => `<div class="miss">${cover({ ...x, format: 'DVD' }, 'xs')}<div class="tx"><b>${esc(x.title)}</b><br><span class="small">${esc(x.year || '')}</span></div><button class="btn sm" data-wishadd="${esc(x.wd)}">+ Önskelista</button></div>`).join('')}</div>`
+      : '<div class="note">Du har alla filmer vi känner till i den här samlingen.</div>'}<p class="small" style="margin-top:10px">Listan kommer från Wikidata och kan innehålla kortfilmer eller sakna en del titlar.</p>` : ''}`;
+}
+async function loadMembers(c) {
+  colCache.set(c.key, 'loading');
+  try { colCache.set(c.key, await members(c.query)); } catch { colCache.set(c.key, 'error'); setTimeout(() => colCache.delete(c.key), 60000); }
+  if (ui.col === c.key) render();
+}
+
+function viewWish() {
+  const w = wishes().sort(byTitle);
+  return `<h1>Önskelista</h1><p class="lead">Filmer du vill ha. Skanna i butiken så ser du direkt om den står här.</p>
+    ${w.length ? `<ul class="list" style="margin-top:16px">${w.map((f) => `<li><div class="li" style="cursor:default">${cover(f, 'xs')}<button class="tx" data-film="${esc(f.id)}" style="border:0;background:none;text-align:left;padding:0;cursor:pointer"><span class="nm">${esc(f.title)}</span><br><span class="mt">${[f.year, fmt(f.format)].filter(Boolean).map(esc).join(' · ')}</span></button><button class="btn sm ok" data-bought="${esc(f.id)}">Köpt</button></div></li>`).join('')}</ul>`
+      : `<div class="empty"><h3>Inget på önskelistan</h3><p>Lägg till filmer härifrån, från en samling under "Saknas", eller när du skannar en film du inte har.</p></div>`}
+    <div class="row" style="margin-top:18px"><button class="btn" data-act="addwish">Lägg till önskan</button></div>`;
+}
+
+function viewMore() {
+  const all = own(), n = all.length || 1, dig = all.filter((f) => f.digital).length;
+  const by = (k) => all.filter((f) => f.format === k).length;
+  const bar = (l, v, max) => `<div class="bar"><span>${l}</span><span class="tr"><i style="width:${max ? Math.round((v / max) * 100) : 0}%"></i></span><span class="n">${v}</span></div>`;
+  const dec = new Map(); for (const f of all) if (f.year) { const d = Math.floor(f.year / 10) * 10; dec.set(d, (dec.get(d) || 0) + 1); }
+  const decs = [...dec.entries()].sort((a, b) => a[0] - b[0]), dmax = Math.max(0, ...decs.map((d) => d[1]));
+  const fmax = Math.max(by('DVD'), by('Blu-ray'), by('UHD'));
+  const anon = user?.isAnonymous;
+  return `<h1>Mer</h1>
+    <div class="card" style="margin-top:16px"><h2>Statistik</h2>
+      <div class="kpis"><div><b>${all.length}</b><small>filmer</small></div><div><b>${dig}</b><small>digitala</small></div><div><b>${wishes().length}</b><small>önskningar</small></div></div>
+      <div class="bars">${bar('DVD', by('DVD'), fmax)}${bar('Blu-ray', by('Blu-ray'), fmax)}${bar('4K UHD', by('UHD'), fmax)}</div>
+      ${decs.length ? `<h2 style="font-size:19px;margin:18px 0 8px">Per årtionde</h2><div class="bars">${decs.map(([d, v]) => bar(d + '-tal', v, dmax)).join('')}</div>` : ''}
+      ${all.length ? `<p class="small" style="margin:12px 0 0">${Math.round((dig / n) * 100)} % av samlingen är inlagd digitalt.</p>` : ''}
+    </div>
+    <div class="card"><h2>Ditt konto</h2>
+      <p class="lead" id="acctText">${!user ? 'Ansluter…' : anon ? 'Samlingen sparas i telefonen och säkerhetskopieras. Koppla en e-post för att kunna hämta den på en ny telefon.' : 'Inloggad som ' + esc(user.email) + '. Samlingen finns på alla telefoner där du loggar in.'}</p>
+      ${anon ? `<form id="acctForm" class="fm" style="margin-top:12px"><input class="inp" name="email" type="email" placeholder="E-post" autocomplete="email" required><input class="inp" name="password" type="password" placeholder="Lösenord (minst 6 tecken)" autocomplete="new-password" minlength="6" required><div class="err" id="authErr"></div><div class="row"><button class="btn pri" value="link">Koppla e-post</button><button class="btn" value="in">Logga in</button></div></form>` : user ? '<div class="row" style="margin-top:12px"><button class="btn" data-act="logout">Logga ut</button></div>' : ''}
+    </div>
+    <div class="card"><h2>Säkerhetskopia</h2><p class="lead">Kopiera hela samlingen som text, eller klistra in en lista med titlar.</p>
+      <div class="row" style="margin-top:12px"><button class="btn" data-act="export">Kopiera samlingen</button><button class="btn" data-act="import">Importera lista</button></div>
+      <div class="row" style="margin-top:8px"><button class="btn ghost" data-act="reenrich">Hämta filmfakta igen</button></div></div>
+    <p class="small">Filmfakta från Wikidata (fri data, CC0). IMDb-länkar går till imdb.com. Filmhyllan är inte kopplad till IMDb eller något filmbolag.</p>`;
+}
+
+/* ---------- ark ---------- */
+const sheet = $('#sheet');
+function openSheet(html) { $('#sheetBody').innerHTML = html; if (!sheet.open) sheet.showModal(); sheet.scrollTop = 0; }
+const closeSheet = () => sheet.open && sheet.close();
+sheet.addEventListener('click', (e) => { if (e.target === sheet) closeSheet(); });
+
+function filmSheet(f) {
+  const link = (list, kind) => (list || []).map((x) => `<button class="tag" data-goto="${kind}-${esc(x.id)}">${esc(x.l)}</button>`).join('');
+  const fact = (k, v) => (v ? `<div class="fact"><dt>${k}</dt><dd>${v}</dd></div>` : '');
+  openSheet(`<div class="hero">${cover(f, 'lg')}<div><h3>${esc(f.title)}</h3><p class="sub">${[f.otitle && f.otitle !== f.title ? esc(f.otitle) : '', f.year, fmt(f.format)].filter(Boolean).join(' · ')}</p>
+      ${f.wish ? '<p class="sub" style="color:var(--acc2);font-weight:600">På önskelistan</p>' : ''}</div></div>
+    ${f.wish ? '' : `<label class="sw"><span><b>Inlagd digitalt</b><small>Finns på datorn</small></span><input type="checkbox" id="swDig"${f.digital ? ' checked' : ''}></label>`}
+    <dl class="facts">${fact('Regi', link(f.directors, 'd') && `<span class="tags">${link(f.directors, 'd')}</span>`)}${fact('Serie', link(f.series, 's') && `<span class="tags">${link(f.series, 's')}</span>`)}${fact('Genre', (f.genres || []).map((g) => esc(g.l)).join(', '))}${fact('Studio', (f.studios || []).slice(0, 3).map((g) => esc(g.l)).join(', '))}${fact('EAN', (f.eans || []).map(esc).join(', '))}${fact('Anteckning', esc(f.note))}</dl>
+    <div class="row">${f.wish ? `<button class="btn ok" data-bought="${esc(f.id)}">Köpt – flytta till hyllan</button>` : ''}<a class="btn" href="${esc(imdbUrl(f))}" target="_blank" rel="noopener">Öppna på IMDb</a><button class="btn" data-edit="${esc(f.id)}">Redigera</button></div>
+    <div class="row" style="margin-top:8px"><button class="btn ghost" data-del="${esc(f.id)}" style="color:var(--warn)">Ta bort</button></div>`);
+  $('#swDig')?.addEventListener('change', (e) => update(f.id, { digital: e.target.checked }));
+}
+
+function scanSheet(state) {
+  const { ean, f, hit } = state;
+  if (f) {
+    return openSheet(`<div class="status ${f.wish ? 'no' : 'ok'}">${f.wish ? ICON.no : ICON.ok}${f.wish ? 'Står på din önskelista' : 'Du har den redan'}</div>
+      <div class="hero">${cover(f, 'lg')}<div><h3>${esc(f.title)}</h3><p class="sub">${[f.year, fmt(f.format)].filter(Boolean).map(esc).join(' · ')}</p>${f.wish ? '' : `<p class="sub">${f.digital ? 'Finns digitalt på datorn' : 'Inte inlagd digitalt än'}</p>`}</div></div>
+      <div class="row" style="margin-top:14px">${f.wish ? `<button class="btn ok" data-bought="${esc(f.id)}">Köpt – flytta till hyllan</button>` : ''}<button class="btn" data-film="${esc(f.id)}">Visa filmen</button><button class="btn pri" data-act="scan">Skanna nästa</button></div>`);
   }
-});
-
-/* ---------- skanna ---------- */
-async function handleEan(ean) {
-  const own = byEan(ean);
-  if (own) return showHit(own, 'Du har den redan');
-  showMsg('Söker…', `EAN ${ean}`);
-  try {
-    const d = await lookupEan(ean);
-    d ? showFound({ ...d, ean }) : showMissing(ean);
-  } catch { showMissing(ean); }
+  if (hit) {
+    pendingScan = { ...hit, eans: [ean] };
+    return openSheet(`<div class="status no">${ICON.no}Du har inte den här</div>
+      <div class="hero">${cover({ ...hit })}<div><h3>${esc(hit.title)}</h3><p class="sub">${[hit.year, fmt(hit.format)].filter(Boolean).map(esc).join(' · ')}</p><p class="small">EAN ${esc(ean)}</p></div></div>
+      <div class="row" style="margin-top:14px"><button class="btn pri" data-act="quickadd">Lägg på hyllan</button><button class="btn" data-act="quickwish">Önskelista</button></div>
+      <div class="row" style="margin-top:8px"><button class="btn ghost" data-act="quickedit">Fel film? Ändra</button></div>`);
+  }
+  pendingScan = { eans: [ean] };
+  formSheet({ eans: [ean] }, `Okänd streckkod (${ean}). Skriv titeln en gång – sedan känner appen igen den, för dig och alla andra.`);
 }
-$('#bScan').onclick = async () => {
-  if (!Capacitor.isNativePlatform()) { $('#q').focus(); return toast('Skanning fungerar i appen. Här kan du skriva siffrorna i sökfältet.'); }
-  try {
-    const { available } = await BarcodeScanner.isGoogleBarcodeScannerModuleAvailable();
-    if (!available) { await BarcodeScanner.installGoogleBarcodeScannerModule(); return toast('Skannern installeras, försök igen om en liten stund'); }
-    const { barcodes } = await BarcodeScanner.scan({ formats: [BarcodeFormat.Ean13, BarcodeFormat.Ean8, BarcodeFormat.UpcA] });
-    const ean = barcodes.map((b) => eanOk(b.rawValue)).find(Boolean);
-    if (ean) handleEan(ean); else if (barcodes.length) showMsg('Kunde inte läsa koden', 'Försök igen med bättre ljus.');
-  } catch (e) { if (!/cancel/i.test(String(e?.message))) toast('Skanningen misslyckades'); }
-};
-$('#q').addEventListener('input', () => { const e = eanOk($('#q').value); if (e) handleEan(e); render(); });
+let pendingScan = null;
 
-/* ---------- formulär ---------- */
-let editing = null, draft = {}, picked = null, sugT = 0;
-function openForm(f = {}) {
-  editing = f.id ? f : null; draft = f;
-  const F = $('#form'); F.reset();
-  $('#dTitle').textContent = f.id ? 'Redigera film' : 'Lägg till film'; $('#dDel').hidden = !f.id;
-  F.title.value = f.title || ''; F.year.value = f.year || ''; F.format.value = f.format || 'DVD';
-  F.eans.value = (f.eans || []).join(', '); F.note.value = f.note || ''; F.digital.checked = !!f.digital;
-  picked = null; $('#sug').innerHTML = '';
-  dupeHint(); $('#dlg').showModal(); if (!f.title) F.title.focus();
+let draft = {}, picked = null, sugT = 0, sugs = [];
+function formSheet(f = {}, intro = '') {
+  draft = f; picked = null;
+  const seg = (v, l) => `<label><input type="radio" name="format" value="${v}"${(f.format || 'DVD') === v ? ' checked' : ''}>${l}</label>`;
+  openSheet(`<h3>${f.id ? 'Redigera' : f.wish ? 'Lägg till önskan' : 'Lägg till film'}</h3>${intro ? `<p class="sub">${esc(intro)}</p>` : ''}
+    <form class="fm" id="fForm" style="margin-top:14px">
+      <label class="lbl">Titel<input class="inp" name="title" value="${esc(f.title || '')}" required autocomplete="off" placeholder="Börja skriv, välj sedan rätt film"></label>
+      <div class="sugs" id="sug"></div><p class="hint" id="dupe" hidden></p>
+      <div class="two"><label class="lbl">År<input class="inp" name="year" value="${esc(f.year || '')}" inputmode="numeric" maxlength="4" autocomplete="off"></label>
+        <div class="lbl">Format<div class="segf">${seg('DVD', 'DVD')}${seg('Blu-ray', 'Blu-ray')}${seg('UHD', '4K')}</div></div></div>
+      <label class="lbl">EAN-kod<input class="inp" name="eans" value="${esc((f.eans || []).join(', '))}" inputmode="numeric" autocomplete="off" placeholder="Flera utgåvor? Skilj med komma"></label>
+      <label class="lbl">Anteckning<input class="inp" name="note" value="${esc(f.note || '')}" autocomplete="off" placeholder="T.ex. hylla 3, utlånad till …"></label>
+      ${f.wish ? '' : `<label class="sw" style="margin:0"><span><b>Inlagd digitalt</b><small>Finns på datorn</small></span><input type="checkbox" name="digital"${f.digital ? ' checked' : ''}></label>`}
+      <div class="row"><button class="btn pri">${f.id ? 'Spara' : f.wish ? 'Lägg på önskelistan' : 'Lägg på hyllan'}</button></div>
+    </form>`);
+  const F = $('#fForm');
+  if (!f.title) setTimeout(() => F.title.focus(), 50);
+  dupeHint();
+  F.title.addEventListener('input', onTitle);
+  F.addEventListener('submit', submitForm);
 }
 function dupeHint() {
-  const t = norm($('#form').title.value), d = t && [...films.values()].find((x) => norm(x.title) === t && x.id !== editing?.id);
+  const F = $('#fForm'); if (!F) return;
+  const t = norm(F.title.value), d = t && films.find((x) => norm(x.title) === t && x.id !== draft.id);
   const h = $('#dupe'); h.hidden = !d;
-  if (d) h.textContent = `Du har redan "${d.title}"${d.year ? ' (' + d.year + ')' : ''}. Är det en annan utgåva kan du lägga streckkoden på den i stället.`;
+  if (d) h.textContent = `Du har redan "${d.title}"${d.year ? ' (' + d.year + ')' : ''}${d.wish ? ' på önskelistan' : ''}. Är det en annan utgåva kan du lägga streckkoden på den i stället.`;
 }
-$('#form').title.addEventListener('input', () => {
+function onTitle() {
   dupeHint(); picked = null; clearTimeout(sugT);
-  const q = $('#form').title.value.trim(); if (q.length < 2) { $('#sug').innerHTML = ''; return; }
+  const F = $('#fForm'), q = F.title.value.trim();
+  if (q.length < 2) { $('#sug').innerHTML = ''; return; }
   sugT = setTimeout(async () => {
-    let list = []; try { list = await searchTitle(q, +$('#form').year.value || null); } catch {}
-    if ($('#form').title.value.trim() !== q) return;
+    let list = []; try { list = await searchTitle(q, +F.year.value || null); } catch { /* offline eller spärrad */ }
+    if (!$('#fForm') || $('#fForm').title.value.trim() !== q) return;
     sugs = list;
-    $('#sug').innerHTML = list.map((c, i) => `<button type="button" class="sg" data-i="${i}"><b>${esc(c.title)}</b> ${c.year ? esc(c.year) : ''}<small>${esc(c.desc)}</small></button>`).join('');
-  }, 450);
-});
-let sugs = [];
-$('#sug').addEventListener('click', (e) => {
-  const b = e.target.closest('.sg'); if (!b) return;
-  picked = sugs[+b.dataset.i]; const F = $('#form');
-  F.title.value = picked.title; if (picked.year) F.year.value = picked.year;
-  $('#sug').innerHTML = `<p class="hint">✓ Kopplad till IMDb ${esc(picked.imdb_id)}</p>`; dupeHint();
-});
-$('#dlg').addEventListener('close', async () => {
-  const v = $('#dlg').returnValue, F = $('#form');
-  if (v === 'del' && editing) return remove(editing);
-  if (v !== 'save') return;
-  const title = F.title.value.trim(); if (!title) return;
+    $('#sug').innerHTML = list.map((c, i) => `<button type="button" class="sg" data-sug="${i}"><b>${esc(c.title)}${c.year ? ' (' + esc(c.year) + ')' : ''}</b><small>${esc(c.desc)}</small></button>`).join('');
+  }, 400);
+}
+async function submitForm(e) {
+  e.preventDefault();
+  const F = e.target, title = F.title.value.trim(); if (!title) return;
   const year = +F.year.value.replace(/\D/g, '').slice(0, 4) || null;
-  // IMDb-id från valt förslag, eller det filmen redan hade om titeln inte ändrats
-  const meta = { imdb_id: picked?.imdb_id ?? (norm(title) === norm(draft.title) ? draft.imdb_id ?? null : null), year: picked?.year ?? null };
+  const same = norm(title) === norm(draft.title);
+  const meta = picked ? { imdb_id: picked.imdb_id, wd: picked.wd, otitle: picked.otitle, wdAt: null } : same ? {} : { imdb_id: null, wd: null, wdAt: null, series: [], studios: [], genres: [], directors: [], kinds: [] };
   const eans = [...new Set(F.eans.value.split(/[,\s]+/).map(eanOk).filter(Boolean))];
-  const f = await save({ ...(editing || {}), title, format: F.format.value, eans, note: F.note.value.trim(), digital: F.digital.checked, ...meta, year: year || meta.year || null });
-  if (f) showHit(f, editing ? 'Sparad' : 'Tillagd');
-});
-
-/* ---------- övrigt ---------- */
-function toast(msg, act, fn) {
-  document.querySelector('.toast')?.remove();
-  const d = document.createElement('div'); d.className = 'toast';
-  const s = document.createElement('span'); s.textContent = msg; d.append(s);
-  if (act) { const b = document.createElement('button'); b.textContent = act; b.onclick = () => { fn(); d.remove(); }; d.append(b); }
-  document.body.append(d); setTimeout(() => d.remove(), act ? 7000 : 3500);
+  const f = { ...draft, ...meta, title, year: year || picked?.year || null, format: F.format.value, eans, note: F.note.value.trim(), digital: !!F.digital?.checked };
+  const saved = await saveFilm(f);
+  if (saved) { closeSheet(); toast(draft.id ? 'Sparad' : f.wish ? `"${f.title}" står på önskelistan` : `"${f.title}" står på hyllan`); }
 }
-$('#bAdd').onclick = () => openForm({});
-$('#sort').onchange = render;
-document.querySelectorAll('.chip').forEach((c) => (c.onclick = () => { filter = c.dataset.f; document.querySelectorAll('.chip').forEach((x) => x.setAttribute('aria-pressed', x === c)); render(); }));
-$('#list').addEventListener('click', (e) => {
-  const b = e.target.closest('[data-a]'); if (!b) return;
-  const f = films.get(b.closest('li').dataset.id); if (!f) return;
-  if (b.dataset.a === 'dig') save({ ...f, digital: !f.digital });
-  if (b.dataset.a === 'edit') openForm(f);
-});
 
-/* ---------- konto ---------- */
-// Alla får ett anonymt konto direkt. Vill man kunna byta telefon kopplar man en e-post till kontot.
-function renderAcct() {
-  const anon = user?.isAnonymous;
-  $('#acctText').textContent = !user ? 'Ansluter…' : anon
-    ? 'Samlingen sparas i telefonen och säkerhetskopieras. Koppla en e-post för att kunna hämta den på en ny telefon.'
-    : 'Inloggad som ' + user.email + '. Samlingen finns på alla telefoner där du loggar in.';
-  $('#acctForm').hidden = !anon; $('#bOut').hidden = !user || anon;
+/* ---------- spara ---------- */
+async function saveFilm(f) {
+  if (!f.id && !f.wish && !pro && own().length >= FREE_LIMIT) {
+    openSheet(`<h3>Gratisversionen är full</h3><p class="sub">Du har ${FREE_LIMIT} filmer på hyllan. Fullversionen med obegränsat antal filmer kommer snart att kunna köpas i appen. Önskelistan kan du fortsätta använda.</p><div class="row" style="margin-top:14px"><button class="btn" data-act="close">Okej</button></div>`);
+    return null;
+  }
+  const id = f.id || db.newId();
+  const data = { ...db.clean(f), id };
+  local(data);
+  db.put(id, data).catch((e) => toast('Kunde inte spara (' + e.code + ')'));
+  for (const ean of data.eans) db.catalogAdd(ean, data);
+  queueEnrich(data);
+  return data;
 }
+function update(id, part) {
+  const f = byId.get(id); if (!f) return;
+  local({ ...f, ...part });
+  db.patch(id, part).catch((e) => toast('Kunde inte spara (' + e.code + ')'));
+}
+function local(f) { byId.set(f.id, f); films = [...byId.values()]; render(); }
+function del(id) {
+  const f = byId.get(id); if (!f) return;
+  byId.delete(id); films = [...byId.values()]; render(); closeSheet();
+  db.remove(id).catch(() => toast('Kunde inte ta bort'));
+  toast(`"${f.title}" borttagen`, 'Ångra', () => { local(f); db.put(f.id, f); });
+}
+
+// Filmfakta hämtas en i taget i bakgrunden
+const enrichQ = [], enrichSeen = new Set(); let enriching = false;
+function queueEnrich(f) {
+  if (f.wdAt || enrichSeen.has(f.id)) return;
+  enrichSeen.add(f.id); enrichQ.push(f.id); runEnrich();
+}
+async function runEnrich() {
+  if (enriching) return; enriching = true;
+  while (enrichQ.length) {
+    const f = byId.get(enrichQ.shift()); if (!f || f.wdAt) continue;
+    try {
+      const facts = await enrich(f);
+      const cur = byId.get(f.id); if (!cur) continue;
+      const part = db.clean({ ...cur, ...facts }); delete part.added;
+      update(f.id, part);
+    } catch (e) {
+      if (e.message === 'rate') { enrichQ.unshift(f.id); await new Promise((r) => setTimeout(r, 30000)); } else update(f.id, { wdAt: Date.now() });
+    }
+  }
+  enriching = false;
+}
+
+/* ---------- skanna ---------- */
+async function scan() {
+  closeSheet();
+  if (!Capacitor.isNativePlatform()) {
+    return openSheet(`<h3>Skriv streckkoden</h3><p class="sub">Kameran fungerar i appen. Här kan du skriva siffrorna under streckkoden.</p><form class="fm" id="eanForm" style="margin-top:14px"><input class="inp" name="ean" inputmode="numeric" autocomplete="off" placeholder="13 siffror" required><div class="err" id="eanErr"></div><button class="btn pri">Sök</button></form>`);
+  }
+  try {
+    const { available } = await BarcodeScanner.isGoogleBarcodeScannerModuleAvailable();
+    if (!available) { await BarcodeScanner.installGoogleBarcodeScannerModule(); return toast('Skannern installeras – försök igen om en liten stund'); }
+    const { barcodes } = await BarcodeScanner.scan({ formats: [BarcodeFormat.Ean13, BarcodeFormat.Ean8, BarcodeFormat.UpcA] });
+    const ean = barcodes.map((b) => eanOk(b.rawValue)).find(Boolean);
+    if (ean) handleEan(ean); else if (barcodes.length) toast('Kunde inte läsa koden – försök igen med bättre ljus');
+  } catch (e) { if (!/cancel/i.test(String(e?.message))) toast('Skanningen misslyckades'); }
+}
+async function handleEan(ean) {
+  const f = films.find((x) => (x.eans || []).includes(ean));
+  if (f) return scanSheet({ ean, f });
+  openSheet(`<h3>Söker…</h3><p class="sub">EAN ${esc(ean)}</p>`);
+  let hit = null; try { hit = await db.catalogGet(ean); } catch { /* offline */ }
+  scanSheet({ ean, hit });
+}
+
+/* ---------- händelser ---------- */
+document.addEventListener('click', async (e) => {
+  const t = e.target.closest('button,a'); if (!t) return;
+  const d = t.dataset;
+  if (d.tab) return go(d.tab);
+  if (t.id === 'tScan' || d.act === 'scan') return scan();
+  if (d.filter) { ui.filter = d.filter; saveUi(); return render(); }
+  if (d.view) { ui.view = d.view; saveUi(); return render(); }
+  if (d.film) { const f = byId.get(d.film); if (f) filmSheet(f); return; }
+  if (d.col) { ui.col = d.col; render(); return scrollTo(0, 0); }
+  if (d.goto) { closeSheet(); const key = d.goto, c = findCol(key) || findCol(key.replace(/^s-/, 's-')); if (!c) return toast('Samlingen behöver minst två filmer'); ui.tab = 'samlingar'; ui.col = c.key; render(); return scrollTo(0, 0); }
+  if (d.edit) { const f = byId.get(d.edit); if (f) formSheet(f); return; }
+  if (d.del) return del(d.del);
+  if (d.bought) { update(d.bought, { wish: false, added: Date.now() }); closeSheet(); return toast('Flyttad till hyllan'); }
+  if (d.sug) {
+    picked = sugs[+d.sug]; const F = $('#fForm');
+    F.title.value = picked.title; if (picked.year) F.year.value = picked.year;
+    $('#sug').innerHTML = `<p class="hint">✓ ${esc(picked.title)}${picked.year ? ' (' + esc(picked.year) + ')' : ''} – kopplad till IMDb</p>`; dupeHint(); return;
+  }
+  if (d.wishadd) {
+    const m = colCache.get(ui.col), x = Array.isArray(m) && m.find((y) => y.wd === d.wishadd);
+    if (x) { await saveFilm({ title: x.title, year: x.year, imdb_id: x.imdb_id, wd: x.wd, format: 'DVD', wish: true }); toast(`"${x.title}" står på önskelistan`); }
+    return;
+  }
+  switch (d.act) {
+    case 'add': return formSheet({});
+    case 'addwish': return formSheet({ wish: true });
+    case 'close': return closeSheet();
+    case 'back': ui.col = null; return render();
+    case 'quickadd': case 'quickwish': {
+      const p = pendingScan; if (!p) return;
+      const f = await saveFilm({ title: p.title, year: p.year, format: p.format, imdb_id: p.imdb_id, wd: p.wd, eans: p.eans, wish: d.act === 'quickwish' });
+      if (f) { closeSheet(); toast(f.wish ? `"${f.title}" står på önskelistan` : `"${f.title}" står på hyllan`, 'Skanna nästa', scan); }
+      return;
+    }
+    case 'quickedit': return formSheet({ eans: pendingScan?.eans || [] });
+    case 'logout': await db.logout(); return;
+    case 'export':
+      try { await navigator.clipboard.writeText(JSON.stringify(films.map(db.clean), null, 1)); toast('Samlingen är kopierad – klistra in den i ett mejl eller dokument'); } catch { toast('Kunde inte kopiera'); }
+      return;
+    case 'import':
+      return openSheet(`<h3>Importera</h3><p class="sub">Klistra in en säkerhetskopia eller en lista med en titel per rad, gärna med år (t.ex. "Skyfall 2012").</p><form class="fm" id="impForm" style="margin-top:14px"><textarea class="inp" name="t" aria-label="Lista"></textarea><button class="btn pri">Importera</button></form>`);
+    case 'reenrich':
+      for (const f of own()) { enrichSeen.delete(f.id); update(f.id, { wdAt: null }); queueEnrich({ ...f, wdAt: null }); }
+      return toast('Hämtar filmfakta i bakgrunden');
+  }
+});
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'q') { ui.q = e.target.value; const ean = eanOk(ui.q); if (ean) { handleEan(ean); } render(); }
+});
+document.addEventListener('change', (e) => { if (e.target.id === 'sort') { ui.sort = e.target.value; saveUi(); render(); } });
+document.addEventListener('submit', async (e) => {
+  const F = e.target;
+  if (F.id === 'eanForm') { e.preventDefault(); const ean = eanOk(F.ean.value); if (!ean) { $('#eanErr').textContent = 'Det ser inte ut som en giltig streckkod.'; return; } return handleEan(ean); }
+  if (F.id === 'acctForm') {
+    e.preventDefault();
+    const mode = e.submitter?.value, err = $('#authErr'); err.textContent = '';
+    const email = F.email.value.trim(), pw = F.password.value;
+    try {
+      if (mode === 'link') { await db.linkEmail(email, pw); user = db.auth.currentUser; render(); toast('Klart! Samlingen är kopplad till ' + email); }
+      else await db.login(email, pw, films, norm);
+    } catch (x) { err.textContent = authMsg(x); }
+  }
+  if (F.id === 'impForm') {
+    e.preventDefault();
+    const t = F.t.value.trim(); if (!t) return;
+    let arr = null; try { const v = JSON.parse(t); if (Array.isArray(v)) arr = v; } catch { /* inte JSON */ }
+    const list = arr ? arr.filter((x) => x && x.title) : t.split('\n').map((s) => s.trim()).filter(Boolean).map((s) => { const m = s.match(/^(.*?)[\s,(]+((?:19|20)\d\d)\)?$/); return m && m[1] ? { title: m[1], year: +m[2] } : { title: s }; });
+    let n = 0, stamp = Date.now();
+    for (const x of list) { if (films.some((f) => norm(f.title) === norm(x.title) && (!x.year || !f.year || f.year === +x.year))) continue; if (await saveFilm({ ...x, id: undefined, year: +x.year || null, added: stamp++ })) n++; else break; }
+    closeSheet(); toast(`${n} filmer importerade – filmfakta hämtas i bakgrunden`);
+  }
+});
 const authMsg = (e) => ({
   'auth/email-already-in-use': 'E-posten används redan. Välj "Logga in" i stället.',
   'auth/invalid-credential': 'Fel e-post eller lösenord.', 'auth/wrong-password': 'Fel e-post eller lösenord.',
   'auth/weak-password': 'Lösenordet måste vara minst 6 tecken.', 'auth/invalid-email': 'Ogiltig e-postadress.',
   'auth/network-request-failed': 'Ingen internetanslutning.',
-})[e.code] || 'Något gick fel (' + e.code + ')';
-$('#acctForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const F = e.target, mode = e.submitter?.value, err = $('#authErr'); err.textContent = '';
-  const email = F.email.value.trim(), pw = F.password.value;
-  try {
-    if (mode === 'link') {
-      await linkWithCredential(user, EmailAuthProvider.credential(email, pw));
-      user = auth.currentUser; renderAcct(); toast('Klart! Samlingen är kopplad till ' + email);
-    } else {
-      // Logga in på befintligt konto och ta med filmerna från den här telefonen
-      const local = [...films.values()];
-      const cred = await signInWithEmailAndPassword(auth, email, pw);
-      if (local.length) {
-        const have = await getDocs(collection(fs, 'users', cred.user.uid, 'films'));
-        const known = new Set(have.docs.map((d) => norm(d.data().title) + '|' + (d.data().year || '')));
-        const batch = writeBatch(fs);
-        for (const f of local) if (!known.has(norm(f.title) + '|' + (f.year || ''))) batch.set(doc(collection(fs, 'users', cred.user.uid, 'films')), clean(f));
-        await batch.commit();
-      }
-    }
-    F.reset();
-  } catch (x) { err.textContent = authMsg(x); }
-});
-$('#bOut').onclick = async () => { await signOut(auth); };
+})[e.code] || 'Något gick fel (' + (e.code || e.message) + ')';
 
-onAuthStateChanged(auth, (u) => {
-  if (!u) { user = null; renderAcct(); signInAnonymously(auth).catch(() => { $('#acctText').textContent = 'Ingen anslutning – försöker igen när du öppnar appen nästa gång.'; }); return; }
-  if (user?.uid === u.uid) return;
-  user = u; renderAcct(); listen();
-});
+function go(tab) { ui.tab = tab; ui.col = null; closeSheet(); render(); scrollTo(0, 0); }
+function toast(msg, act, fn) {
+  document.querySelector('.toast')?.remove();
+  const d = document.createElement('div'); d.className = 'toast'; d.setAttribute('role', 'status');
+  const s = document.createElement('span'); s.textContent = msg; d.append(s);
+  if (act) { const b = document.createElement('button'); b.textContent = act; b.onclick = () => { d.remove(); fn(); }; d.append(b); }
+  document.body.append(d); setTimeout(() => d.remove(), act ? 6000 : 3200);
+}
+
+// Androids bakåtknapp: stäng ark, gå ur samling, gå till Hyllan, avsluta
+if (Capacitor.isNativePlatform()) {
+  App.addListener('backButton', () => {
+    if (sheet.open) return closeSheet();
+    if (ui.col) { ui.col = null; return render(); }
+    if (ui.tab !== 'hylla') return go('hylla');
+    App.exitApp();
+  });
+}
+
+/* ---------- start ---------- */
 render();
+db.watchUser(async (u, how) => {
+  if (how === 'offline') { toast('Ingen anslutning – försöker igen nästa gång du öppnar appen'); return; }
+  user = u;
+  if (!u || how === 'same') return render();
+  unsub?.(); films = []; byId = new Map(); loaded = false; render();
+  unsub = db.watchFilms((list) => {
+    byId = new Map(list.map((f) => [f.id, f])); films = list; loaded = true; render();
+    for (const f of list) queueEnrich(f);
+  }, () => { loaded = true; render(); toast('Kunde inte läsa samlingen'); });
+  pro = await db.isPro(); render();
+});
