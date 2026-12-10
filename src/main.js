@@ -1,15 +1,31 @@
-import { createClient } from '@supabase/supabase-js';
+import { initializeApp } from 'firebase/app';
+import { getAuth, connectAuthEmulator, onAuthStateChanged, signInAnonymously, signInWithEmailAndPassword, signOut, linkWithCredential, EmailAuthProvider } from 'firebase/auth';
+import { initializeFirestore, connectFirestoreEmulator, persistentLocalCache, collection, doc, onSnapshot, setDoc, updateDoc, deleteDoc, getDoc, getDocs, writeBatch } from 'firebase/firestore';
 import { Capacitor } from '@capacitor/core';
 import { BarcodeScanner, BarcodeFormat } from '@capacitor-mlkit/barcode-scanning';
 
-const sb = createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY);
-const CACHE = 'filmhyllan.cache.v1';
+// Firebase-inställningarna är publika (de skyddas av reglerna i firestore.rules)
+const fb = initializeApp({
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
+  appId: import.meta.env.VITE_FIREBASE_APP_ID,
+});
+const auth = getAuth(fb);
+// Samlingen sparas i telefonen och synkas i bakgrunden – fungerar utan internet
+const fs = initializeFirestore(fb, { localCache: persistentLocalCache() });
+const FREE_LIMIT = 50;
+// Bara vid test på datorn: VITE_EMULATOR=1 kopplar mot Firebases lokala testserver
+if (import.meta.env.VITE_EMULATOR === '1') {
+  connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+  connectFirestoreEmulator(fs, '127.0.0.1', 8080);
+}
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/^(the|a|an|en|ett)\s+/, '').replace(/[^a-z0-9]+/g, ' ').trim();
+const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/^(the|a|an|en|ett)\s+/, '').replace(/[^a-z0-9]+/g, ' ').trim();
 
-let films = new Map(), filter = 'all', hitId = null, loaded = false, user = null, isPro = false;
+let films = new Map(), filter = 'all', hitId = null, loaded = false, user = null, isPro = false, unsub = null;
 
 /* ---------- EAN ---------- */
 function eanOk(c) {
@@ -24,48 +40,50 @@ const byEan = (e) => [...films.values()].find((f) => (f.eans || []).includes(e))
 const imdbUrl = (f) => f.imdb_id ? `https://www.imdb.com/title/${f.imdb_id}/` : 'https://www.imdb.com/find/?s=tt&q=' + encodeURIComponent(f.title + (f.year ? ' ' + f.year : ''));
 
 /* ---------- data ---------- */
-function cacheSave() { try { localStorage.setItem(CACHE, JSON.stringify([...films.values()])); } catch {} }
-function cacheLoad() { try { JSON.parse(localStorage.getItem(CACHE) || '[]').forEach((f) => films.set(f.id, f)); } catch {} }
+const filmsCol = () => collection(fs, 'users', user.uid, 'films');
 
-async function loadFilms() {
-  const { data, error } = await sb.from('films').select('*').order('title');
-  if (error) { toast('Kunde inte hämta samlingen – visar sparad kopia'); return; }
-  films = new Map(data.map((f) => [f.id, f]));
-  loaded = true; cacheSave(); render();
-}
-async function loadProfile() {
-  const { data } = await sb.from('profiles').select('is_pro').maybeSingle();
-  isPro = !!data?.is_pro;
+function listen() {
+  unsub?.(); films = new Map(); loaded = false; render();
+  unsub = onSnapshot(filmsCol(), (snap) => {
+    films = new Map(snap.docs.map((d) => [d.id, { ...d.data(), id: d.id }]));
+    loaded = true; render();
+  }, () => { loaded = true; render(); toast('Kunde inte läsa samlingen'); });
+  getDoc(doc(fs, 'pro', user.uid)).then((d) => { isPro = !!d.data()?.active; render(); }).catch(() => {});
 }
 
-const FIELDS = ['title', 'year', 'format', 'eans', 'imdb_id', 'digital', 'note'];
+const clean = (f) => ({
+  title: String(f.title).slice(0, 300), year: f.year || null, format: f.format || 'DVD', eans: f.eans || [],
+  imdb_id: f.imdb_id || null, digital: !!f.digital, note: String(f.note || '').slice(0, 500), added: f.added || Date.now(),
+});
 async function save(f) {
-  const row = Object.fromEntries(FIELDS.map((k) => [k, f[k] ?? (k === 'eans' ? [] : k === 'note' ? '' : k === 'digital' ? false : null)]));
-  const q = f.id ? sb.from('films').update(row).eq('id', f.id) : sb.from('films').insert(row);
-  const { data, error } = await q.select().single();
-  if (error) {
-    if (/FREE_LIMIT/.test(error.message)) showMsg('Gratisversionen är full', 'Du har 50 filmer. Fullversionen med obegränsat antal filmer kommer snart att kunna köpas i appen.');
-    else toast('Kunde inte spara: ' + error.message);
+  if (!f.id && !isPro && films.size >= FREE_LIMIT) {
+    showMsg('Gratisversionen är full', `Du har ${FREE_LIMIT} filmer. Fullversionen med obegränsat antal filmer kommer snart att kunna köpas i appen.`);
     return null;
   }
-  films.set(data.id, data); cacheSave(); render();
-  // Lär den gemensamma katalogen kopplingen streckkod -> film
-  for (const ean of data.eans || []) {
-    sb.rpc('contribute_ean', { p_ean: ean, p_title: data.title, p_year: data.year, p_format: data.format, p_imdb_id: data.imdb_id, p_tmdb_id: null, p_poster_path: null }).then(() => {});
-  }
+  const ref = f.id ? doc(filmsCol(), f.id) : doc(filmsCol());
+  const data = { ...clean(f), id: ref.id };
+  films.set(ref.id, data); render();
+  // Väntar inte på servern: skrivningen sparas i telefonen direkt och skickas när nätet finns
+  setDoc(ref, clean(f)).catch((e) => toast('Kunde inte spara: ' + e.code));
+  for (const ean of data.eans) contribute(ean, data);
   return data;
 }
 async function remove(f) {
-  const { error } = await sb.from('films').delete().eq('id', f.id);
-  if (error) return toast('Kunde inte ta bort');
-  films.delete(f.id); cacheSave(); render();
-  toast(`"${f.title}" borttagen`, 'Ångra', () => { const { id, user_id, created_at, updated_at, ...rest } = f; save(rest); });
+  films.delete(f.id); render();
+  deleteDoc(doc(filmsCol(), f.id)).catch(() => toast('Kunde inte ta bort'));
+  toast(`"${f.title}" borttagen`, 'Ångra', () => setDoc(doc(filmsCol(), f.id), clean(f)));
 }
-// Streckkod -> film i den gemensamma katalogen (gratis, egen databas)
+// Gemensam katalog streckkod -> film. Första kopplingen vinner (reglerna tillåter bara att skapa, inte ändra).
+async function contribute(ean, f) {
+  try {
+    const ref = doc(fs, 'catalog', ean);
+    if ((await getDoc(ref)).exists()) return;
+    await setDoc(ref, { title: f.title, year: f.year || null, format: f.format, imdb_id: f.imdb_id || null, by: user.uid, added: Date.now() });
+  } catch {}
+}
 async function lookupEan(ean) {
-  const { data, error } = await sb.from('ean_catalog').select('ean,title,year,format,imdb_id').eq('ean', ean).maybeSingle();
-  if (error) throw error;
-  return data;
+  const d = await getDoc(doc(fs, 'catalog', ean));
+  return d.exists() ? d.data() : null;
 }
 // Titel -> filmer på Wikidata (fri data, får användas kommersiellt). Anropas direkt från telefonen.
 async function searchTitle(q, year) {
@@ -94,9 +112,9 @@ function render() {
   let a = all.filter((f) => filter === 'all' || (filter === 'dig') === !!f.digital);
   if (q) a = a.filter((f) => norm(`${f.title} ${f.year || ''} ${f.note || ''}`).includes(nq) || (dq.length >= 4 && (f.eans || []).some((e) => e.includes(dq))));
   const s = $('#sort').value, byT = (x, y) => norm(x.title).localeCompare(norm(y.title), 'sv');
-  a.sort(s === 'new' ? (x, y) => String(y.created_at).localeCompare(String(x.created_at)) : s === 'year' ? (x, y) => (y.year || 0) - (x.year || 0) || byT(x, y) : byT);
+  a.sort(s === 'new' ? (x, y) => (y.added || 0) - (x.added || 0) : s === 'year' ? (x, y) => (y.year || 0) - (x.year || 0) || byT(x, y) : byT);
   const dig = all.filter((f) => f.digital).length;
-  $('#stats').innerHTML = `<b>${all.length}</b> filmer · <b>${dig}</b> digitala${isPro ? '' : ` · gratis ${Math.min(all.length, 50)}/50`}`;
+  $('#stats').innerHTML = `<b>${all.length}</b> filmer · <b>${dig}</b> digitala${isPro ? '' : ` · gratis ${Math.min(all.length, FREE_LIMIT)}/${FREE_LIMIT}`}`;
   $('#list').innerHTML = a.length ? a.map((f) => `<li class="f${f.id === hitId ? ' hit' : ''}" data-id="${esc(f.id)}"><span class="sp ${esc(f.format)}"></span>
     <span class="nopos"></span>
     <div><div class="t">${esc(f.title)}</div><div class="meta">${f.year ? `<span>${esc(f.year)}</span>` : ''}<span>${f.format === 'UHD' ? '4K UHD' : esc(f.format || 'DVD')}</span>${(f.eans || []).length ? `<span>EAN ${esc(f.eans.join(', '))}</span>` : ''}${f.note ? `<span>${esc(f.note)}</span>` : ''}</div></div>
@@ -221,26 +239,49 @@ $('#list').addEventListener('click', (e) => {
   if (b.dataset.a === 'edit') openForm(f);
 });
 
-/* ---------- inloggning ---------- */
-$('#auth').addEventListener('submit', async (e) => {
+/* ---------- konto ---------- */
+// Alla får ett anonymt konto direkt. Vill man kunna byta telefon kopplar man en e-post till kontot.
+function renderAcct() {
+  const anon = user?.isAnonymous;
+  $('#acctText').textContent = !user ? 'Ansluter…' : anon
+    ? 'Samlingen sparas i telefonen och säkerhetskopieras. Koppla en e-post för att kunna hämta den på en ny telefon.'
+    : 'Inloggad som ' + user.email + '. Samlingen finns på alla telefoner där du loggar in.';
+  $('#acctForm').hidden = !anon; $('#bOut').hidden = !user || anon;
+}
+const authMsg = (e) => ({
+  'auth/email-already-in-use': 'E-posten används redan. Välj "Logga in" i stället.',
+  'auth/invalid-credential': 'Fel e-post eller lösenord.', 'auth/wrong-password': 'Fel e-post eller lösenord.',
+  'auth/weak-password': 'Lösenordet måste vara minst 6 tecken.', 'auth/invalid-email': 'Ogiltig e-postadress.',
+  'auth/network-request-failed': 'Ingen internetanslutning.',
+})[e.code] || 'Något gick fel (' + e.code + ')';
+$('#acctForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const F = e.target, mode = e.submitter?.value, err = $('#authErr'); err.textContent = '';
-  const cred = { email: F.email.value.trim(), password: F.password.value };
-  const { data, error } = mode === 'up' ? await sb.auth.signUp(cred) : await sb.auth.signInWithPassword(cred);
-  if (error) err.textContent = error.message === 'Invalid login credentials' ? 'Fel e-post eller lösenord.' : error.message;
-  else if (mode === 'up' && !data.session) err.textContent = 'Kolla din e-post och klicka på länken för att bekräfta kontot, logga sedan in.';
+  const email = F.email.value.trim(), pw = F.password.value;
+  try {
+    if (mode === 'link') {
+      await linkWithCredential(user, EmailAuthProvider.credential(email, pw));
+      user = auth.currentUser; renderAcct(); toast('Klart! Samlingen är kopplad till ' + email);
+    } else {
+      // Logga in på befintligt konto och ta med filmerna från den här telefonen
+      const local = [...films.values()];
+      const cred = await signInWithEmailAndPassword(auth, email, pw);
+      if (local.length) {
+        const have = await getDocs(collection(fs, 'users', cred.user.uid, 'films'));
+        const known = new Set(have.docs.map((d) => norm(d.data().title) + '|' + (d.data().year || '')));
+        const batch = writeBatch(fs);
+        for (const f of local) if (!known.has(norm(f.title) + '|' + (f.year || ''))) batch.set(doc(collection(fs, 'users', cred.user.uid, 'films')), clean(f));
+        await batch.commit();
+      }
+    }
+    F.reset();
+  } catch (x) { err.textContent = authMsg(x); }
 });
-$('#bOut').onclick = async () => { await sb.auth.signOut(); try { localStorage.removeItem(CACHE); } catch {} location.reload(); };
+$('#bOut').onclick = async () => { await signOut(auth); };
 
-let started = null;
-async function start(session) {
-  if ((session?.user?.id || null) === started && started !== null) return;
-  user = session?.user || null; started = user?.id || null;
-  $('#auth').hidden = !!user; $('#app').hidden = !user;
-  if (!user) return;
-  $('#acct').textContent = 'Inloggad som ' + user.email;
-  cacheLoad(); render();
-  await loadProfile(); await loadFilms();
-}
-sb.auth.getSession().then(({ data }) => start(data.session));
-sb.auth.onAuthStateChange((ev, session) => { if (ev === 'SIGNED_IN' || ev === 'SIGNED_OUT') start(session); });
+onAuthStateChanged(auth, (u) => {
+  if (!u) { user = null; renderAcct(); signInAnonymously(auth).catch(() => { $('#acctText').textContent = 'Ingen anslutning – försöker igen när du öppnar appen nästa gång.'; }); return; }
+  if (user?.uid === u.uid) return;
+  user = u; renderAcct(); listen();
+});
+render();

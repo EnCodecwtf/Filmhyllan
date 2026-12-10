@@ -9,34 +9,47 @@ få titel, år, omslag och IMDb-länk automatiskt, och markera vilka filmer som 
 |---|---|---|
 | Appen | `index.html`, `src/` | Webbkod som Capacitor gör om till en Android-app |
 | Android | `android/` | Android-projektet (genereras av Capacitor) |
-| Databas | `supabase/migrations/` | Tabeller och åtkomstregler |
+| Säkerhetsregler | `firestore.rules` | Vem som får läsa och skriva vad i databasen |
 | APK-bygge | `.github/workflows/android.yml` | GitHub bygger en APK vid varje ändring |
+
+## Server: Firebase gratisplan (Spark)
+
+- Inget kontokort behövs, så det kan aldrig bli en räkning. Pausas inte vid inaktivitet.
+- Samlingen sparas i telefonen och synkas i bakgrunden. Appen fungerar utan internet.
+- Alla får ett anonymt konto direkt. Den som vill kunna byta telefon kopplar en e-post.
+- Data: `users/{uid}/films/{id}` (bara ägaren), `catalog/{ean}` (gemensam, man kan skapa men inte ändra), `pro/{uid}` (fullversion, sätts bara från konsolen/servern).
 
 ## Så funkar uppslagningen (helt gratis)
 
 1. Appen kollar först din egen samling: har du filmen syns det direkt.
-2. Annars kollar den den gemensamma katalogen `ean_catalog` i databasen. Varje gång någon sparar en film med
-   streckkod lär sig katalogen kopplingen, så den blir bättre ju fler som använder appen.
+2. Annars kollar den den gemensamma katalogen. Varje gång någon sparar en film med streckkod lär sig
+   katalogen kopplingen, så den blir bättre ju fler som använder appen.
 3. Finns streckkoden inte där skriver användaren titeln. Medan man skriver visas förslag från **Wikidata**
-   (fri data, CC0, får användas kommersiellt) med svensk titel, år och IMDb-id. Anropet görs direkt från telefonen.
-
-Inga betaltjänster och inga API-nycklar behövs.
+   (fri data, CC0, får användas kommersiellt) med svensk titel, år och IMDb-id.
 
 ## Gratis och fullversion
 
-Gratis upp till 50 filmer. Gränsen kontrolleras i databasen (`check_free_limit`). Fullversionen sätts med `profiles.is_pro`,
-som bara servern kan ändra. Köp via Google Play Billing är **inte byggt än**.
+Gratis upp till 50 filmer (kontrolleras i appen). Fullversionen läses från `pro/{uid}`. Köp via Google Play Billing är **inte byggt än**.
 
 ## Kom igång (en gång)
 
-1. **Supabase (gratisnivån):** skapa ett projekt på supabase.com. Kör SQL-filerna i `supabase/migrations/` i SQL Editor, i ordning.
-2. **GitHub:** under Settings → Secrets and variables → Actions → *Variables*, lägg till `SUPABASE_URL` och `SUPABASE_ANON_KEY`
-   (Project Settings → API i Supabase). Anon-nyckeln är publik och får ligga i appen.
+1. **Firebase:** skapa ett projekt på console.firebase.google.com (gratisplanen Spark, inget kort).
+   - Build → Authentication → Get started. Slå på **Anonymous** och **Email/Password**.
+   - Build → Firestore Database → Create database. Klistra in innehållet i `firestore.rules` under fliken Rules och tryck Publish.
+   - Project settings → General → Your apps → lägg till en **Web app** och kopiera värdena.
+2. **GitHub:** Settings → Secrets and variables → Actions → *Variables*. Lägg till `FIREBASE_API_KEY`,
+   `FIREBASE_AUTH_DOMAIN`, `FIREBASE_PROJECT_ID` och `FIREBASE_APP_ID`.
 3. Varje push till `main` bygger en APK. Ladda ner den under Actions → senaste körningen → *filmhyllan-apk*.
+
+## Testa på datorn
+
+Kopiera `.env.example` till `.env`. Med `VITE_EMULATOR=1` i `.env` kopplar appen mot Firebases lokala
+testserver (`npx firebase-tools emulators:start --only auth,firestore --project demo-filmhyllan`).
 
 ## Innan appen säljs
 
 - Google Play kräver ett utvecklarkonto (25 USD, en gång). Google tar 15 % av försäljningen.
-- Supabase gratisnivå: 500 MB databas och 50 000 aktiva användare i månaden. Ett gratisprojekt pausas efter en veckas inaktivitet.
+- Firebase Spark: 1 GB lagring, 50 000 läsningar och 20 000 skrivningar per dag. Nås gränsen stannar molndelen till nästa dag, det kostar inget.
+- Katalogen kan få felaktiga poster (första kopplingen vinner). En rapportknapp eller granskning behövs när appen växer.
 - Byt `appId` i `capacitor.config.json` till en domän ni äger innan första uppladdningen till Google Play – den går inte att ändra sedan.
 - Släppbygge (signerad AAB) och Google Play Billing är nästa steg.

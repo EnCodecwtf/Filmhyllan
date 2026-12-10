@@ -1,0 +1,42 @@
+rules_version = '2';
+// Filmhyllan: vem får läsa och skriva vad.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function validFilm(d) {
+      return d.keys().hasOnly(['title','year','format','eans','imdb_id','digital','note','added'])
+        && d.title is string && d.title.size() > 0 && d.title.size() <= 300
+        && (d.year == null || (d.year is int && d.year >= 1880 && d.year <= 2100))
+        && d.format in ['DVD','Blu-ray','UHD']
+        && d.eans is list && d.eans.size() <= 20
+        && (d.imdb_id == null || (d.imdb_id is string && d.imdb_id.matches('^tt[0-9]{5,10}$')))
+        && d.digital is bool
+        && d.note is string && d.note.size() <= 500
+        && d.added is int;
+    }
+
+    // Varje användares egen samling: bara ägaren kommer åt den
+    match /users/{uid}/films/{id} {
+      allow read, delete: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid && validFilm(request.resource.data);
+    }
+
+    // Fullversion: sätts bara från servern/Firebase-konsolen, användaren kan bara läsa sin egen
+    match /pro/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+    }
+
+    // Gemensam katalog streckkod -> film. Alla inloggade läser. Man får skapa en ny post
+    // men inte ändra eller ta bort andras.
+    match /catalog/{ean} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && ean.matches('^[0-9]{8}$|^[0-9]{13}$')
+        && request.resource.data.keys().hasOnly(['title','year','format','imdb_id','by','added'])
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0 && request.resource.data.title.size() <= 300
+        && request.resource.data.by == request.auth.uid;
+    }
+  }
+}

@@ -75,3 +75,5 @@ button.big{border:0;width:100%;font:inherit;text-align:left}
 .sugs{display:grid;gap:6px}.sugs:empty{display:none}
 .sg{display:grid;text-align:left;gap:2px;padding:8px 12px;min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:15px Inter,sans-serif;cursor:pointer}
 .sg small{color:var(--mut);font-size:13px}
+[hidden]{display:none!important}
+footer h2{color:var(--ink)}

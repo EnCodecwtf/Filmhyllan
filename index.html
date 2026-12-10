@@ -9,18 +9,7 @@
 </head>
 <body style="padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)">
 
-<!-- Inloggning -->
-<form class="auth" id="auth" hidden>
-  <h1>Filmhyllan</h1>
-  <p>Logga in så sparas din samling säkert och finns kvar om du byter telefon.</p>
-  <input class="inp" name="email" type="email" placeholder="E-post" autocomplete="email" required>
-  <input class="inp" name="password" type="password" placeholder="Lösenord (minst 8 tecken)" autocomplete="current-password" minlength="8" required>
-  <div class="err" id="authErr"></div>
-  <button class="btn pri" value="in">Logga in</button>
-  <button class="btn" value="up">Skapa konto</button>
-</form>
-
-<div class="wrap" id="app" hidden>
+<div class="wrap" id="app">
 <header><h1>Filmhyllan</h1><div class="stats" id="stats">Laddar…</div></header>
 
 <div class="scan">
@@ -46,8 +35,15 @@
 <ul class="list" id="list"></ul>
 
 <footer>
-  <p id="acct"></p>
-  <div class="row"><button class="btn" id="bOut" type="button">Logga ut</button></div>
+  <h2 style="font-size:24px;margin:0 0 6px">Ditt konto</h2>
+  <p id="acctText">Ansluter…</p>
+  <form id="acctForm" class="auth" style="margin:0;padding:0;max-width:420px" hidden>
+    <input class="inp" name="email" type="email" placeholder="E-post" autocomplete="email" required>
+    <input class="inp" name="password" type="password" placeholder="Lösenord (minst 6 tecken)" autocomplete="new-password" minlength="6" required>
+    <div class="err" id="authErr"></div>
+    <div class="row"><button class="btn pri" value="link">Koppla e-post</button><button class="btn" value="in">Logga in</button></div>
+  </form>
+  <div class="row" style="margin-top:10px"><button class="btn" id="bOut" type="button" hidden>Logga ut</button></div>
   <p class="small">Filmfakta från Wikidata (fri data). IMDb-länkar går till imdb.com.</p>
 </footer>
 </div>
