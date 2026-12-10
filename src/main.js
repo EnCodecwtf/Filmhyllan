@@ -287,7 +287,7 @@ async function saveFilm(f) {
   const id = f.id || db.newId();
   const data = { ...db.clean(f), id };
   local(data);
-  db.put(id, data).catch((e) => toast('Kunde inte spara (' + e.code + ')'));
+  db.put(id, data).catch(saveError);
   for (const ean of data.eans) db.catalogAdd(ean, data);
   queueEnrich(data);
   return data;
@@ -296,7 +296,12 @@ function update(id, part) {
   const f = byId.get(id); if (!f) return;
   local({ ...f, ...part });
   // Hela filmen skrivs om, så gamla fält från tidigare versioner försvinner
-  db.put(id, { ...f, ...part }).catch((e) => toast('Kunde inte spara (' + e.code + ')'));
+  db.put(id, { ...f, ...part }).catch(saveError);
+}
+// Säg tydligt till om databasen nekar, i stället för att filmen bara försvinner
+function saveError(e) {
+  if (e?.code === 'permission-denied') openSheet(`<div class="status no">${ICON.no}Databasen nekade att spara</div><p class="sub">Säkerhetsreglerna i Firebase är inte uppdaterade. Klistra in den senaste versionen av firestore.rules under Firestore → Rules och tryck Publish.</p><div class="row" style="margin-top:14px"><button class="btn" data-act="close">Okej</button></div>`);
+  else toast('Kunde inte spara (' + (e?.code || e?.message || 'okänt fel') + ')');
 }
 function local(f) { byId.set(f.id, f); films = [...byId.values()]; render(); }
 function del(id) {

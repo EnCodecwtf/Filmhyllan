@@ -1,49 +1,38 @@
 rules_version = '2';
 // Filmhyllan: vem får läsa och skriva vad.
+// Reglerna skyddar VEM som kommer åt vad, inte exakt hur en film ser ut –
+// så appen kan få nya funktioner utan att reglerna behöver ändras.
 service cloud.firestore {
   match /databases/{database}/documents {
 
     function signedIn() { return request.auth != null; }
-    function optStr(v, n) { return v == null || (v is string && v.size() <= n); }
-    // Användarens egna fält kontrolleras noga. Automatisk filminfo (Wikidata) ligger i "info"
-    // så att den kan byggas ut utan att reglerna behöver ändras.
-    function validFilm(d) {
-      return d.keys().hasOnly(['title','year','format','eans','imdb_id','ripped','shelf','wish','note','added','wd','wdAt','info'])
-        && d.title is string && d.title.size() > 0 && d.title.size() <= 300
-        && (d.year == null || (d.year is int && d.year >= 1880 && d.year <= 2100))
-        && d.format in ['DVD','Blu-ray','UHD']
-        && d.eans is list && d.eans.size() <= 20
-        && (d.imdb_id == null || (d.imdb_id is string && d.imdb_id.matches('^tt[0-9]{5,10}$')))
-        && d.ripped is bool && d.wish is bool
-        && d.shelf is string && d.shelf.size() <= 40
-        && d.note is string && d.note.size() <= 500
-        && d.added is int
-        && (d.wd == null || (d.wd is string && d.wd.matches('^Q[0-9]{1,12}$')))
-        && (d.wdAt == null || d.wdAt is int)
-        && (!('info' in d) || (d.info is map && d.info.size() <= 40));
+    function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
+    // En film måste ha en titel och får inte vara orimligt stor
+    function okFilm(d) {
+      return d.title is string && d.title.size() > 0 && d.title.size() <= 300 && d.keys().size() <= 40;
     }
 
     // Varje användares egen samling: bara ägaren kommer åt den
     match /users/{uid}/films/{id} {
-      allow read, delete: if signedIn() && request.auth.uid == uid;
-      allow create, update: if signedIn() && request.auth.uid == uid && validFilm(request.resource.data);
+      allow read, delete: if isOwner(uid);
+      allow create, update: if isOwner(uid) && okFilm(request.resource.data);
     }
 
-    // Fullversion: sätts bara från servern/Firebase-konsolen, användaren kan bara läsa sin egen
+    // Fullversion: sätts bara från Firebase-konsolen, användaren kan bara läsa sin egen
     match /pro/{uid} {
-      allow read: if signedIn() && request.auth.uid == uid;
+      allow read: if isOwner(uid);
     }
 
-    // Gemensam katalog streckkod -> film. Alla inloggade läser. Man får skapa en ny post
-    // men inte ändra eller ta bort andras.
+    // Gemensam katalog streckkod -> film. Alla inloggade läser och får lägga till nya
+    // streckkoder, men ingen kan ändra eller ta bort andras.
     match /catalog/{ean} {
       allow read: if signedIn();
       allow create: if signedIn()
         && ean.matches('^[0-9]{8}$|^[0-9]{13}$')
-        && request.resource.data.keys().hasOnly(['title','year','format','imdb_id','wd','by','added'])
         && request.resource.data.title is string
         && request.resource.data.title.size() > 0 && request.resource.data.title.size() <= 300
-        && request.resource.data.by == request.auth.uid;
+        && request.resource.data.by == request.auth.uid
+        && request.resource.data.keys().size() <= 12;
     }
   }
 }
