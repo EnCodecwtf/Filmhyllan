@@ -2,7 +2,7 @@ import { Capacitor } from '@capacitor/core';
 import { App } from '@capacitor/app';
 import { BarcodeScanner, BarcodeFormat } from '@capacitor-mlkit/barcode-scanning';
 import * as db from './store.js';
-import { searchTitle, enrich, members, norm, plot, imdbFrom } from './wikidata.js';
+import { searchTitle, enrich, members, norm, plot, imdbFrom, diagnose } from './wikidata.js';
 import { buildCollections } from './collections.js';
 import * as billing from './billing.js';
 
@@ -156,7 +156,7 @@ function viewMore() {
     </div>
     <div class="card"><h2>Säkerhetskopia</h2><p class="lead">Kopiera hela samlingen som text, eller klistra in en lista med titlar.</p>
       <div class="row" style="margin-top:12px"><button class="btn" data-act="export">Kopiera samlingen</button><button class="btn" data-act="import">Importera lista</button></div>
-      <div class="row" style="margin-top:8px"><button class="btn ghost" data-act="reenrich">Hämta filmfakta igen</button></div></div>
+      <div class="row" style="margin-top:8px"><button class="btn ghost" data-act="reenrich">Hämta filmfakta igen</button><button class="btn ghost" data-act="diag">Testa anslutningen</button></div><div id="diagOut" class="small" style="margin-top:8px"></div></div>
     <p class="small">Filmfakta från Wikidata (fri data, CC0). IMDb-länkar går till imdb.com. Filmhyllan är inte kopplad till IMDb eller något filmbolag.</p>`;
 }
 
@@ -253,11 +253,15 @@ function onTitle() {
   dupeHint(); picked = null; clearTimeout(sugT);
   const F = $('#fForm'), q = F.title.value.trim();
   if (q.length < 2) { $('#sug').innerHTML = ''; return; }
+  $('#sug').innerHTML = '<p class="hint">Söker på Wikidata…</p>';
   sugT = setTimeout(async () => {
-    let list = []; try { list = await searchTitle(q, +F.year.value || null); } catch { /* offline eller spärrad */ }
+    let list = [], err = '';
+    try { list = await searchTitle(q, +F.year.value || null); } catch (e) { err = e?.message || String(e); }
     if (!$('#fForm') || $('#fForm').title.value.trim() !== q) return;
     sugs = list;
-    $('#sug').innerHTML = list.map((c, i) => `<button type="button" class="sg" data-sug="${i}"><b>${esc(c.title)}${c.year ? ' (' + esc(c.year) + ')' : ''}</b><small>${esc(c.desc)}</small></button>`).join('');
+    $('#sug').innerHTML = err ? `<p class="hint err">Sökningen fungerade inte: ${esc(err)}. Testa under Mer → Testa anslutningen.</p>`
+      : !list.length ? `<p class="hint">Hittade ingen film som heter "${esc(q)}". Prova originaltiteln (ofta engelsk) eller klistra in IMDb-länken.</p>`
+      : list.map((c, i) => `<button type="button" class="sg" data-sug="${i}"><b>${esc(c.title)}${c.year ? ' (' + esc(c.year) + ')' : ''}</b><small>${esc(c.desc)}</small></button>`).join('') + '<p class="hint">Tryck på rätt film så fylls resten i automatiskt.</p>';
   }, 400);
 }
 async function submitForm(e) {
@@ -414,6 +418,12 @@ document.addEventListener('click', async (e) => {
       return;
     case 'import':
       return openSheet(`<h3>Importera</h3><p class="sub">Klistra in en säkerhetskopia eller en lista med en titel per rad, gärna med år (t.ex. "Skyfall 2012").</p><form class="fm" id="impForm" style="margin-top:14px"><textarea class="inp" name="t" aria-label="Lista"></textarea><button class="btn pri">Importera</button></form>`);
+    case 'diag': {
+      const o = $('#diagOut'); o.textContent = 'Testar…';
+      const r = await diagnose();
+      o.innerHTML = r.map((x) => `${x.ok ? '✅' : '❌'} <b>${esc(x.name)}</b>: ${esc(x.text)}`).join('<br>');
+      return;
+    }
     case 'reenrich':
       for (const f of own()) { enrichSeen.delete(f.id); update(f.id, { wdAt: null }); queueEnrich({ ...f, wdAt: null }); }
       return toast('Hämtar filmfakta i bakgrunden');

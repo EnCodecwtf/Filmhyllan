@@ -9,13 +9,33 @@ const UA = 'Filmhyllan/0.3 (Android film collection app)';
 let chain = Promise.resolve(), pauseUntil = 0;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Två vägar: först webbläsarens vanliga anrop (samma som testats), annars Androids egen.
+// Om båda misslyckas sparas orsaken så att appen kan visa den.
+export let lastError = '';
+async function viaFetch(url) {
+  const ac = new AbortController(), t = setTimeout(() => ac.abort(), 12000);
+  try {
+    const r = await fetch(url, { signal: ac.signal });
+    return { status: r.status, data: r.ok ? await r.json() : null };
+  } finally { clearTimeout(t); }
+}
+async function viaNative(url) {
+  const r = await CapacitorHttp.get({ url, headers: { 'User-Agent': UA, Accept: 'application/json' }, responseType: 'json', connectTimeout: 12000, readTimeout: 12000 });
+  return { status: r.status, data: typeof r.data === 'string' ? JSON.parse(r.data) : r.data };
+}
 async function http(url) {
-  if (Capacitor.isNativePlatform()) {
-    const r = await CapacitorHttp.get({ url, headers: { 'User-Agent': UA, Accept: 'application/json' }, responseType: 'json' });
-    return { status: r.status, data: typeof r.data === 'string' ? JSON.parse(r.data) : r.data };
+  const tries = Capacitor.isNativePlatform() ? [['webb', viaFetch], ['android', viaNative]] : [['webb', viaFetch]];
+  const why = [];
+  for (const [name, fn] of tries) {
+    try {
+      const r = await fn(url);
+      if (r.status === 200 && r.data) { lastError = ''; return r; }
+      why.push(name + ': svar ' + r.status);
+      if (r.status === 429) return r;
+    } catch (e) { why.push(name + ': ' + (e?.name === 'AbortError' ? 'tog för lång tid' : e?.message || e)); }
   }
-  const r = await fetch(url);
-  return { status: r.status, data: r.ok ? await r.json() : null };
+  lastError = why.join(' · ');
+  return { status: 0, data: null };
 }
 // Alla anrop i kö med kort paus, så vi är snälla mot Wikimedias servrar
 function get(base, params) {
@@ -23,7 +43,7 @@ function get(base, params) {
     const wait = pauseUntil - Date.now(); if (wait > 0) await sleep(wait);
     const { status, data } = await http(base + '?' + new URLSearchParams({ origin: '*', format: 'json', ...params }));
     if (status === 429) { pauseUntil = Date.now() + 20000; throw Object.assign(new Error('Wikidata ber oss vänta en stund'), { retry: true }); }
-    if (status !== 200 || !data) throw Object.assign(new Error('Fick inget svar (' + status + ')'), { retry: true });
+    if (status !== 200 || !data) throw Object.assign(new Error('Fick inget svar (' + (lastError || status) + ')'), { retry: true });
     await sleep(120);
     return data;
   };
@@ -145,3 +165,13 @@ export async function members(statements) {
 }
 
 export const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/^(the|a|an|en|ett)\s+/, '').replace(/[^a-z0-9]+/g, ' ').trim();
+
+// Testknapp i Mer: når telefonen Wikidata och Wikipedia?
+export async function diagnose() {
+  const out = [];
+  for (const [name, url] of [['Wikidata', WD + '?action=wbsearchentities&search=Skyfall&language=sv&type=item&limit=1&format=json&origin=*'], ['Wikipedia', 'https://sv.wikipedia.org/w/api.php?action=query&titles=Skyfall&format=json&origin=*']]) {
+    const t0 = Date.now(), r = await http(url);
+    out.push({ name, ok: r.status === 200, text: r.status === 200 ? 'OK (' + (Date.now() - t0) + ' ms)' : lastError || 'svar ' + r.status });
+  }
+  return out;
+}
