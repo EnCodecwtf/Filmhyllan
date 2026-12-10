@@ -230,7 +230,7 @@ function formSheet(f = {}, intro = '') {
   const seg = (v, l) => `<label><input type="radio" name="format" value="${v}"${(f.format || 'DVD') === v ? ' checked' : ''}>${l}</label>`;
   openSheet(`<h3>${f.id ? 'Redigera' : f.wish ? 'Lägg till önskan' : 'Lägg till film'}</h3>${intro ? `<p class="sub">${esc(intro)}</p>` : ''}
     <form class="fm" id="fForm" style="margin-top:14px">
-      <div class="cvpick"><div id="cvPrev">${f.cover ? `<img src="${f.cover}" alt="Omslag">` : ''}</div><div><button type="button" class="btn sm" data-act="formphoto">${f.cover ? 'Byt omslagsbild' : 'Fotografera framsidan'}</button><small>${f.id ? 'Blir omslaget i din samling.' : 'Appen läser titeln på omslaget och letar upp filmen. Bilden blir omslaget i samlingen.'}</small></div></div>
+      <div class="cvpick"><div id="cvPrev">${f.cover ? `<img src="${f.cover}" alt="Omslag">` : ''}</div><div><button type="button" class="btn sm" data-act="formphoto">${f.cover ? 'Fotografera igen' : 'Fotografera fodralet'}</button><small>${f.id ? 'Blir omslaget i din samling.' : 'Framsidan och gärna baksidan. Appen beskär bilden, läser titel och streckkod och hittar filmen.'}</small></div></div>
       <label class="lbl">Titel<input class="inp" name="title" value="${esc(/^tt\d+$/.test(f.title || '') ? '' : f.title || '')}" autocomplete="off" placeholder="Skriv titeln och välj rätt film i listan"></label>
       <div class="sugs" id="sug"></div><p class="hint" id="dupe" hidden></p>
       <div class="two"><label class="lbl">År<input class="inp" name="year" value="${esc(f.year || '')}" inputmode="numeric" maxlength="4" autocomplete="off"></label>
@@ -255,6 +255,7 @@ function dupeHint() {
   if (d) h.textContent = `Du har redan "${d.title}"${d.year ? ' (' + d.year + ')' : ''}${d.wish ? ' på önskelistan' : ''}. Är det en annan utgåva kan du lägga streckkoden på den i stället.`;
 }
 function onTitle() {
+  const F0 = $('#fForm'); if (picked && F0.imdb.value.includes(picked.imdb_id)) F0.imdb.value = '';
   dupeHint(); picked = null; clearTimeout(sugT);
   const F = $('#fForm'), q = F.title.value.trim();
   if (q.length < 2) { $('#sug').innerHTML = ''; return; }
@@ -265,8 +266,24 @@ function onTitle() {
     if (!$('#fForm') || $('#fForm').title.value.trim() !== q) return;
     sugs = list;
     showSugs(list, q, err);
+    const hit = !err && sure(list, q);
+    if (hit) { picked = hit; F.imdb.value = `https://www.imdb.com/title/${hit.imdb_id}/`; if (hit.year && !F.year.value) F.year.value = hit.year; $('#sug').insertAdjacentHTML('afterbegin', `<p class="hint ok">✓ IMDb-länken är ifylld för ${esc(hit.title)}${hit.year ? ' (' + esc(hit.year) + ')' : ''}. Annan film? Tryck på rätt nedan.</p>`); }
   }, 400);
 }
+// Välj film: fyller titel, år och IMDb-länk direkt så man ser att den är kopplad.
+// others = övriga förslag som visas under, om det skulle vara fel film.
+function pickSug(c, others = []) {
+  const F = $('#fForm'); if (!F || !c) return;
+  picked = c;
+  F.title.value = c.title; if (c.year) F.year.value = c.year;
+  F.imdb.value = `https://www.imdb.com/title/${c.imdb_id}/`;
+  sugs = others;
+  $('#sug').innerHTML = `<p class="hint ok">✓ ${esc(c.title)}${c.year ? ' (' + esc(c.year) + ')' : ''} – IMDb-länken är ifylld. Handling, skådespelare och språk hämtas när du sparar.</p>`
+    + (others.length ? '<p class="hint">Fel film? Tryck på rätt:</p>' + others.map((x, i) => `<button type="button" class="sg" data-sug="${i}"><b>${esc(x.title)}${x.year ? ' (' + esc(x.year) + ')' : ''}</b><small>${esc(x.desc)}</small></button>`).join('') : '');
+  dupeHint();
+}
+// Säker träff: titeln stämmer exakt (svensk eller originaltitel)
+const sure = (list, q) => { const n = norm(q), hits = list.filter((c) => norm(c.title) === n || norm(c.otitle) === n); return hits.length >= 1 ? hits[0] : null; };
 function showSugs(list, q, err, lead = '') {
   $('#sug').innerHTML = err ? `<p class="hint err">Sökningen fungerade inte: ${esc(err)}. Testa under Mer → Testa anslutningen.</p>`
     : !list.length ? `<p class="hint">Hittade ingen film som heter "${esc(q)}". Prova originaltiteln (ofta engelsk) eller klistra in IMDb-länken.</p>`
@@ -282,8 +299,10 @@ async function guessSearch(guesses) {
     if (found.length >= 4) break;
   }
   const F = $('#fForm'); if (!F || F.title.value.trim()) return;
+  const best = guesses.map((g) => sure(found, g)).find(Boolean) || (found.length === 1 ? found[0] : null);
+  if (best) return pickSug(best, found.filter((x) => x !== best).slice(0, 4));
   sugs = found.slice(0, 6);
-  showSugs(sugs, guesses[0], found.length ? '' : err, `<p class="hint">Från omslaget – är det någon av de här?</p>`);
+  showSugs(sugs, guesses[0], found.length ? '' : err, `<p class="hint">Läste "${esc(guesses[0])}" på omslaget – vilken av de här är det?</p>`);
 }
 async function submitForm(e) {
   e.preventDefault();
@@ -353,7 +372,7 @@ async function runEnrich() {
       const cur = byId.get(f.id); if (!cur) continue;
       if (!facts.found) { enrichState.set(f.id, 'notfound'); update(f.id, { wdAt: Date.now() }); refreshSheet(f.id); continue; }
       // Titeln byts bara om användaren inte skrev någon (bara IMDb-länk)
-      const title = /^tt\d+$/.test(cur.title) ? facts.title : cur.title;
+      const title = /^tt\d+$/.test(cur.title) || facts.fixTitle ? facts.title : cur.title;
       const part = db.clean({ ...cur, ...facts, title, wdAt: Date.now() }); delete part.added;
       enrichState.delete(f.id);
       update(f.id, part);
@@ -410,6 +429,7 @@ document.addEventListener('click', async (e) => {
   if (d.photo) {
     let r; try { r = await takeCover(); } catch (err) { return toast('Kunde inte ta bilden: ' + (err?.message || err)); }
     if (!r) return;
+    if (!r.img) return toast('Hittade ingen framsida på bilderna – fotografera framsidan');
     update(d.photo, { cover: r.img }); const f = byId.get(d.photo); if (f && sheetFilm === f.id) filmSheet(f, true);
     return toast('Omslagsbilden är sparad');
   }
@@ -417,18 +437,20 @@ document.addEventListener('click', async (e) => {
   if (d.act === 'formphoto') {
     let r; try { r = await takeCover(); } catch (err) { return toast('Kunde inte ta bilden: ' + (err?.message || err)); }
     const F = $('#fForm'); if (!r || !F) return;
-    draft = { ...draft, cover: r.img }; $('#cvPrev').innerHTML = `<img src="${r.img}" alt="Omslag">`; t.textContent = 'Byt omslagsbild';
+    if (r.img) { draft = { ...draft, cover: r.img }; $('#cvPrev').innerHTML = `<img src="${r.img}" alt="Omslag">`; t.textContent = 'Fotografera igen'; }
+    const codes = (r.eans || []).map(eanOk).filter(Boolean);
+    if (codes.length) {
+      F.eans.value = [...new Set([...F.eans.value.split(/[,\s]+/).filter(Boolean), ...codes])].join(', ');
+      const own = films.find((x) => codes.some((c) => (x.eans || []).includes(c)) && x.id !== draft.id);
+      if (own) { closeSheet(); return scanSheet({ ean: codes[0], f: own }); }
+    }
     if (r.note && !F.title.value.trim()) { $('#sug').innerHTML = `<p class="hint">${esc(r.note)} Du kan också skriva titeln.</p>`; return; }
     if (r.guesses && !F.title.value.trim() && !picked) return guessSearch(r.guesses);
     return;
   }
   if (d.del) return del(d.del);
   if (d.bought) { update(d.bought, { wish: false, added: Date.now() }); closeSheet(); return toast('Flyttad till hyllan'); }
-  if (d.sug) {
-    picked = sugs[+d.sug]; const F = $('#fForm');
-    F.title.value = picked.title; if (picked.year) F.year.value = picked.year;
-    $('#sug').innerHTML = `<p class="hint">✓ ${esc(picked.title)}${picked.year ? ' (' + esc(picked.year) + ')' : ''} – kopplad till IMDb</p>`; dupeHint(); return;
-  }
+  if (d.sug) { pickSug(sugs[+d.sug]); return; }
   if (d.wishadd) {
     const m = colCache.get(ui.col), x = Array.isArray(m) && m.find((y) => y.wd === d.wishadd);
     if (x) { await saveFilm({ title: x.title, year: x.year, imdb_id: x.imdb_id, wd: x.wd, format: 'DVD', wish: true }); toast(`"${x.title}" står på önskelistan`); }

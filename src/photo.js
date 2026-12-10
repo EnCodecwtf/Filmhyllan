@@ -4,6 +4,8 @@
 import { Capacitor } from '@capacitor/core';
 import { Camera, CameraResultType, CameraSource } from '@capacitor/camera';
 import { TextRecognition } from '@capacitor-mlkit/text-recognition';
+import { DocumentScanner } from '@capacitor-mlkit/document-scanner';
+import { BarcodeScanner, BarcodeFormat } from '@capacitor-mlkit/barcode-scanning';
 
 const W = 300, H = 422; // DVD-fodralets proportioner, räcker för skarpa omslag i appen
 
@@ -50,21 +52,41 @@ function canvas(w, h) {
   const el = document.createElement('canvas'); el.width = w; el.height = h;
   return { el, w, h, ctx: el.getContext('2d') };
 }
-// Returnerar { img: liten JPEG som data-URL, guesses: troliga titlar från omslaget } eller null om man avbröt.
-// Texten läses av Googles textigenkänning direkt i telefonen – gratis och utan internet.
+// Fotografera fodralet med Googles dokumentskanner: den hittar kanterna själv,
+// beskär och rätar upp bilden. Man kan ta framsidan och (valfritt) baksidan.
+// Returnerar { img, guesses, eans, note } eller null om man avbröt.
+// Allt körs i telefonen via Google Play-tjänster – gratis.
 export async function takeCover() {
   try {
     if (!Capacitor.isNativePlatform()) {
       const file = await pickWeb();
-      return file ? { img: await shrink(file), guesses: null } : null;
+      return file ? { img: await shrink(file), guesses: null, eans: [] } : null;
     }
-    const { src, path } = await pickNative();
-    const img = await shrink(src);
-    let guesses = [];
-    let note = '';
-    try { guesses = titleGuesses(await TextRecognition.processImage({ path })); }
-    catch (e) { note = /download/i.test(e?.message || '') ? 'Telefonen hämtar textläsningen från Google – prova igen om en minut.' : 'Kunde inte läsa texten: ' + (e?.message || e); }
-    return { img, guesses, note };
+    let pages;
+    try {
+      const r = await DocumentScanner.scanDocument({ pageLimit: 2, galleryImportAllowed: true, resultFormats: 'JPEG', scannerMode: 'FULL' });
+      pages = r.scannedImages || [];
+    } catch (e) {
+      if (/cancel/i.test(e?.message || '')) return null;
+      // Skannern saknas på telefonen: vanlig kamera i stället
+      const { src, path } = await pickNative();
+      pages = [path || src];
+    }
+    if (!pages.length) return null;
+    // Läs streckkod och text på varje sida
+    const info = [];
+    for (const path of pages) {
+      let codes = [], text = null, note = '';
+      try { codes = (await BarcodeScanner.readBarcodesFromImage({ path, formats: [BarcodeFormat.Ean13, BarcodeFormat.Ean8, BarcodeFormat.UpcA] })).barcodes.map((b) => b.rawValue).filter(Boolean); } catch { /* ingen kod */ }
+      try { text = await TextRecognition.processImage({ path }); }
+      catch (e) { note = /download/i.test(e?.message || '') ? 'Telefonen hämtar textläsningen från Google – prova igen om en minut.' : 'Kunde inte läsa texten: ' + (e?.message || e); }
+      info.push({ path, codes, text, note });
+    }
+    // Framsidan = sidan utan streckkod (oftast den första)
+    const front = info.find((p) => !p.codes.length) || null;
+    const img = front ? await shrink(Capacitor.convertFileSrc(front.path)) : null;
+    const guesses = [...new Set([...(front ? titleGuesses(front.text) : []), ...info.filter((p) => p !== front).flatMap((p) => titleGuesses(p.text).slice(0, 2))])].slice(0, 5);
+    return { img, guesses, eans: info.flatMap((p) => p.codes), note: guesses.length ? '' : info.map((p) => p.note).find(Boolean) || '' };
   } catch (e) {
     if (/cancel/i.test(e?.message || '')) return null;
     throw e;

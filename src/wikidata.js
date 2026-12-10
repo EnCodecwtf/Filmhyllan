@@ -101,11 +101,22 @@ async function findByImdb(imdb) {
 }
 
 // All filminfo. Returnerar { found:false } om filmen inte gick att hitta.
+// Likhet 0–1 mellan två titlar (redigeringsavstånd)
+function like(a, n) {
+  a = norm(a || ''); if (!a || !n) return 0;
+  const m = a.length, k = n.length; let prev = Array.from({ length: k + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) { const cur = [i]; for (let j = 1; j <= k; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === n[j - 1] ? 0 : 1)); prev = cur; }
+  return 1 - prev[k] / Math.max(m, k);
+}
 export async function enrich(f) {
-  let id = f.wd || (f.imdb_id ? await findByImdb(f.imdb_id) : null);
+  let id = f.wd || (f.imdb_id ? await findByImdb(f.imdb_id) : null), fixTitle = false;
   if (!id) {
-    const c = (await searchTitle(f.title, f.year)).find((x) => norm(x.title) === norm(f.title) || norm(x.otitle) === norm(f.title));
+    const list = await searchTitle(f.title, f.year), n = norm(f.title);
+    // Exakt titel först, annars nästan samma titel (stavfel, "The", kolon m.m.)
+    const c = list.find((x) => norm(x.title) === n || norm(x.otitle) === n)
+      || list.find((x) => Math.max(like(x.title, n), like(x.otitle, n)) >= 0.85 && (!f.year || !x.year || x.year === f.year));
     if (!c) return { found: false };
+    fixTitle = norm(c.title) !== n && norm(c.otitle) !== n; // stavfel rättas till
     id = c.wd;
   }
   const e = (await entities([id], 'labels|claims|sitelinks'))[id];
@@ -121,7 +132,7 @@ export async function enrich(f) {
   const mins = claims(e, 'P2047').map((v) => Math.round(+v.amount)).find((n) => n > 0 && n < 1000) || null;
   const sv = e.labels?.sv?.value, en = e.labels?.en?.value;
   return {
-    found: true, wd: id,
+    found: true, wd: id, fixTitle,
     title: sv || f.title, otitle: en && en !== (sv || f.title) ? en : null,
     imdb_id: /^tt\d+$/.test(imdb || '') ? imdb : f.imdb_id || null,
     year: f.year || (y.length ? Math.min(...y) : null), runtime: mins,
