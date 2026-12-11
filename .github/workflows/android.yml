@@ -17,6 +17,8 @@ jobs:
       - run: npm ci
       - name: Bygg webbdelen (Firebase-inställningarna ligger i .env.production)
         run: npm run build
+        env:
+          VITE_ALLOW_CODES: '1' # bara testversionen; Google Play-bygget har inte detta
       - run: npx cap sync android
       - name: Bygg APK
         working-directory: android

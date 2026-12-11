@@ -101,10 +101,37 @@ export async function searchTitle(q, year) {
     if (!imdb || !/^tt\d+$/.test(imdb)) continue;
     const y = years(e);
     const names = [...new Set(Object.values(e.labels || {}).map((x) => x.value))];
-    out.push({ wd: id, names, title: label(e, q), otitle: e.labels?.en?.value || null, year: y.length ? Math.min(...y) : null, imdb_id: imdb, desc: e.descriptions?.[LANG]?.value || e.descriptions?.en?.value || e.descriptions?.sv?.value || '' });
+    const people = [...ids(e, 'P161').slice(0, 15), ...ids(e, 'P57').slice(0, 3)];
+    out.push({ wd: id, names, people, title: label(e, q), otitle: e.labels?.en?.value || null, year: y.length ? Math.min(...y) : null, imdb_id: imdb, desc: e.descriptions?.[LANG]?.value || e.descriptions?.en?.value || e.descriptions?.sv?.value || '' });
   }
   if (year) out.sort((a, b) => Number(b.year === year) - Number(a.year === year));
   return out.slice(0, 6);
+}
+
+// Känn igen filmen från ett foto: sök på de troliga titlarna och jämför varje
+// kandidat med ALL text som telefonen läste på omslaget (år, skådespelare, regissör).
+// Returnerar kandidaterna sorterade, och om appen är säker nog att välja själv.
+export async function identify(guesses, fullText = '') {
+  const found = [];
+  for (const g of guesses.slice(0, 4)) {
+    for (const c of await searchTitle(g)) if (!found.some((x) => x.wd === c.wd)) found.push({ ...c, from: g });
+    if (found.length >= 10) break;
+  }
+  if (!found.length) return { list: [], best: null, sure: false };
+  const T = ' ' + norm(fullText) + ' ';
+  const L = await entities([...new Set(found.flatMap((c) => c.people || []))].slice(0, 100), 'labels');
+  for (const c of found) {
+    const titles = [c.title, c.otitle, ...(c.names || [])];
+    const sim = Math.max(...[...guesses, guesses.slice(0, 2).join(' ')].flatMap((g) => titles.map((t) => like(t, norm(g)))));
+    const hits = (c.people || []).map((id) => label(L[id], '')).filter((n) => n.length >= 5 && T.includes(' ' + norm(n) + ' '));
+    const yr = c.year && fullText.includes(String(c.year)) ? 1 : 0;
+    c.score = sim * 3 + yr + Math.min(3, hits.length);
+    c.why = [...hits.slice(0, 2), yr ? String(c.year) : ''].filter(Boolean);
+  }
+  found.sort((a, b) => b.score - a.score);
+  const [a, b] = found;
+  const sure = a.score >= 3.4 && (!b || a.score - b.score >= 0.8);
+  return { list: found.slice(0, 6), best: a, sure };
 }
 
 async function findByImdb(imdb) {
@@ -142,10 +169,12 @@ export async function enrich(f) {
   const L = await entities([...new Set(Object.values(want).flat())], 'labels');
   const map = (a) => a.map((x) => ({ id: x, l: label(L[x], '') })).filter((x) => x.l);
   const y = years(e), imdb = str(e, 'P345');
+  const posterFile = str(e, 'P3383');
   const mins = claims(e, 'P2047').map((v) => Math.round(+v.amount)).find((n) => n > 0 && n < 1000) || null;
   const sv = e.labels?.[LANG]?.value || e.labels?.mul?.value, en = e.labels?.en?.value;
   return {
     found: true, wd: id, fixTitle,
+    poster: posterFile ? 'https://commons.wikimedia.org/wiki/Special:FilePath/' + encodeURIComponent(posterFile.replace(/ /g, '_')) + '?width=400' : null,
     title: sv || f.title, otitle: en && en !== (sv || f.title) ? en : null,
     imdb_id: /^tt\d+$/.test(imdb || '') ? imdb : f.imdb_id || null,
     year: f.year || (y.length ? Math.min(...y) : null), runtime: mins,

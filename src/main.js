@@ -3,8 +3,9 @@ import { App } from '@capacitor/app';
 import { BarcodeScanner, BarcodeFormat } from '@capacitor-mlkit/barcode-scanning';
 import * as db from './store.js';
 import { takeCover } from './photo.js';
+import { tryCode, codeUnlocked, codesEnabled } from './codes.js';
 import { canTranslate, translateText } from './translate.js';
-import { searchTitle, enrich, members, norm, plot, imdbFrom, diagnose, setLang, getLang, phoneLang, LANGS, LANG_NAMES } from './wikidata.js';
+import { searchTitle, identify, enrich, members, norm, plot, imdbFrom, diagnose, setLang, getLang, phoneLang, LANGS, LANG_NAMES } from './wikidata.js';
 import { buildCollections } from './collections.js';
 import * as billing from './billing.js';
 
@@ -22,7 +23,7 @@ const ICON = {
 };
 
 /* ---------- tillstånd ---------- */
-let films = [], byId = new Map(), user = null, pro = billing.cachedPro(), grantPro = false, loaded = false, unsub = null;
+let films = [], byId = new Map(), user = null, pro = billing.cachedPro() || codeUnlocked(), grantPro = false, loaded = false, unsub = null;
 const ui = { tab: 'hylla', q: '', filter: 'all', shelf: '', sort: 'title', view: 'grid', col: null, lastShelf: '', lang: 'auto' };
 try { Object.assign(ui, JSON.parse(localStorage.getItem('fh.ui') || '{}'), { col: null, q: '' }); } catch { /* inget sparat */ }
 setLang(ui.lang);
@@ -51,7 +52,8 @@ function cover(f, cls = '') {
   const t = String(f.title || ''), len = t.length > 26 ? ' t-xl' : t.length > 14 ? ' t-long' : '';
   const band = f.format === 'Blu-ray' ? '<span class="band Blu-ray">Blu-ray</span>' : f.format === 'UHD' ? '<span class="band UHD">4K Ultra HD</span>' : '<span class="dvd">DVD</span>';
   const dg = f.ripped && !f.wish ? `<span class="dg" title="Rippad">${ICON.check}</span>` : '';
-  if (f.cover) return `<div class="cv photo ${cls}${f.wish ? ' wish' : ''}" aria-hidden="true"><img src="${f.cover}" alt="" loading="lazy" decoding="async">${dg}</div>`;
+  const pic = f.cover || f.poster;
+  if (pic) return `<div class="cv photo ${cls}${f.wish ? ' wish' : ''}" aria-hidden="true"><img src="${esc(pic)}" alt="" loading="lazy" decoding="async" onerror="this.parentNode.classList.remove('photo');this.remove()">${dg}</div>`;
   return `<div class="cv ${cls}${len}${f.wish ? ' wish' : ''}" style="--h:${hue(t)}" aria-hidden="true">${band}<span class="ct">${esc(t)}</span>${f.year ? `<span class="cy">${esc(f.year)}</span>` : ''}${f.ripped && !f.wish ? `<span class="dg" title="Rippad">${ICON.check}</span>` : ''}</div>`;
 }
 const tile = (f) => `<button class="it" data-film="${esc(f.id)}">${cover(f)}<span class="nm">${esc(f.title)}</span>${f.year ? `<span class="yr">${esc(f.year)}</span>` : ''}</button>`;
@@ -155,7 +157,7 @@ function viewMore() {
     </div>
     <div class="card"><h2>${pro ? 'Fullversion' : 'Gratisversion'}</h2>
       <p class="lead">${pro ? 'Tack för ditt stöd! Du kan ha obegränsat antal filmer.' : `Upp till ${FREE_LIMIT} filmer på hyllan. Fullversionen är ett engångsköp – inga prenumerationer.`}</p>
-      ${pro ? '' : '<div class="row" style="margin-top:12px"><button class="btn pri" data-act="buy">Köp fullversion</button><button class="btn" data-act="restore">Återställ köp</button></div>'}</div>
+      ${pro ? '' : '<div class="row" style="margin-top:12px"><button class="btn pri" data-act="buy">Köp fullversion</button><button class="btn" data-act="restore">Återställ köp</button></div>' + (codesEnabled ? '<form id="codeForm" class="fm" style="margin-top:12px"><input class="inp" name="code" placeholder="Testversion: har du en kod?" autocomplete="off" autocapitalize="characters"><button class="btn">Lås upp med kod</button></form>' : '')}</div>
     <div class="card"><h2>Ditt konto</h2>
       <p class="lead" id="acctText">${!user ? 'Ansluter…' : anon ? 'Samlingen sparas i telefonen och säkerhetskopieras. Koppla en e-post för att kunna hämta den på en ny telefon.' : 'Inloggad som ' + esc(user.email) + '. Samlingen finns på alla telefoner där du loggar in.'}</p>
       ${anon ? `<form id="acctForm" class="fm" style="margin-top:12px"><input class="inp" name="email" type="email" placeholder="E-post" autocomplete="email" required><input class="inp" name="password" type="password" placeholder="Lösenord (minst 6 tecken)" autocomplete="new-password" minlength="6" required><div class="err" id="authErr"></div><div class="row"><button class="btn pri" value="link">Koppla e-post</button><button class="btn" value="in">Logga in</button></div></form>` : user ? '<div class="row" style="margin-top:12px"><button class="btn" data-act="logout">Logga ut</button></div>' : ''}
@@ -191,7 +193,7 @@ function filmSheet(f, refresh) {
     ${info}
     <div id="plot">${f.wd ? '<p class="plot mut">Hämtar handlingen …</p>' : ''}</div>
     ${f.wish ? '' : `<label class="sw"><span><b>Rippad till datorn</b><small>${f.ripped ? 'Klar – finns som fil' : 'Kvar att jobba med'}</small></span><input type="checkbox" id="swDig"${f.ripped ? ' checked' : ''}></label>`}
-    <dl class="facts">${fact('Regi', (f.directors || []).length && `<span class="tags">${tags(f.directors, 'd')}</span>`)}${fact('Skådespelare', list(f.cast))}${fact('Manus', list(f.writers))}${fact('Musik', list(f.composers))}${fact('Språk', list(f.langs))}${fact('Land', list(f.countries))}${fact('Serie', (f.series || []).length && `<span class="tags">${tags(f.series, 's')}</span>`)}${fact('Studio', list((f.studios || []).slice(0, 3)))}${fact('Plats', f.shelf ? `<button class="tag" data-shelf="${esc(f.shelf)}">${esc(f.shelf)}</button>` : '')}${fact('EAN', (f.eans || []).map(esc).join(', '))}${fact('Anteckning', esc(f.note))}</dl>
+    <dl class="facts">${fact('Regi', (f.directors || []).length && `<span class="tags">${tags(f.directors, 'd')}</span>`)}${fact('Skådespelare', list(f.cast))}${fact('Manus', list(f.writers))}${fact('Musik', list(f.composers))}${fact('Språk', list(f.langs))}${fact('Land', list(f.countries))}${fact('Serie', (f.series || []).length && `<span class="tags">${tags(f.series, 's')}</span>`)}${fact('Studio', list((f.studios || []).slice(0, 3)))}${fact('Plats', f.shelf ? `<button class="tag" data-shelf="${esc(f.shelf)}">${esc(f.shelf)}</button>` : '')}${!f.cover && f.poster ? fact('Omslag', '<a href="' + esc(f.poster.replace('Special:FilePath/', 'File:').replace(/\?width=\d+$/, '')) + '" target="_blank" rel="noopener">Wikimedia Commons</a> (fri licens)') : ''}${fact('EAN', (f.eans || []).map(esc).join(', '))}${fact('Anteckning', esc(f.note))}</dl>
     <div class="row">${f.wish ? `<button class="btn ok" data-bought="${esc(f.id)}">Köpt – flytta till hyllan</button>` : ''}<a class="btn" href="${esc(imdbUrl(f))}" target="_blank" rel="noopener">Öppna på IMDb</a><button class="btn" data-edit="${esc(f.id)}">Redigera</button></div>
     <div class="row" style="margin-top:8px"><button class="btn" data-photo="${esc(f.id)}">${f.cover ? 'Byt omslagsbild' : 'Fotografera framsidan'}</button><button class="btn ghost" data-photo="${esc(f.id)}" data-gallery="1">Från galleriet</button>${f.cover ? `<button class="btn ghost" data-nophoto="${esc(f.id)}">Ta bort bilden</button>` : ''}</div>
     <div class="row" style="margin-top:8px"><button class="btn ghost" data-del="${esc(f.id)}" style="color:var(--warn)">Ta bort</button></div>`;
@@ -322,19 +324,19 @@ function showSugs(list, q, err, lead = '') {
     : lead + list.map((c, i) => `<button type="button" class="sg" data-sug="${i}"><b>${esc(c.title)}${c.year ? ' (' + esc(c.year) + ')' : ''}</b><small>${esc(c.desc)}</small></button>`).join('') + '<p class="hint">Tryck på rätt film så fylls resten i automatiskt.</p>';
 }
 // Efter foto av framsidan: sök på texterna som telefonen läste av omslaget
-async function guessSearch(guesses) {
+async function guessSearch(guesses, text = '') {
   if (!guesses.length) { $('#sug').innerHTML = '<p class="hint">Kunde inte läsa någon titel på bilden. Skriv titeln, så söker appen.</p>'; return; }
-  $('#sug').innerHTML = `<p class="hint">Läste "${esc(guesses[0])}" på omslaget – söker …</p>`;
-  const found = []; let err = '';
-  for (const g of guesses) {
-    try { for (const c of await searchTitle(g)) if (!found.some((x) => x.wd === c.wd)) found.push(c); } catch (e) { err = e?.message || String(e); break; }
-    if (found.length >= 4) break;
-  }
+  $('#sug').innerHTML = `<p class="hint">Läste "${esc(guesses[0])}" på omslaget – letar upp filmen …</p>`;
+  let r = { list: [] }, err = '';
+  try { r = await identify(guesses, text); } catch (e) { err = e?.message || String(e); }
   const F = $('#fForm'); if (!F || F.title.value.trim()) return;
-  const best = guesses.map((g) => sure(found, g)).find(Boolean) || (found.length === 1 ? found[0] : null);
-  if (best) return pickSug(best, found.filter((x) => x !== best).slice(0, 4));
-  sugs = found.slice(0, 6);
-  showSugs(sugs, guesses[0], found.length ? '' : err, `<p class="hint">Läste "${esc(guesses[0])}" på omslaget – vilken av de här är det?</p>`);
+  if (r.sure) {
+    pickSug(r.best, r.list.filter((x) => x !== r.best).slice(0, 4));
+    if (r.best.why?.length) $('#sug').querySelector('.hint.ok')?.insertAdjacentHTML('beforeend', ` <span style="font-weight:400">(stämmer med ${esc(r.best.why.join(', '))} på omslaget)</span>`);
+    return;
+  }
+  sugs = r.list;
+  showSugs(sugs, guesses[0], r.list.length ? '' : err, `<p class="hint">Läste "${esc(guesses[0])}" på omslaget – vilken av de här är det?</p>`);
 }
 async function submitForm(e) {
   e.preventDefault();
@@ -478,7 +480,7 @@ document.addEventListener('click', async (e) => {
       if (own) { closeSheet(); return scanSheet({ ean: codes[0], f: own }); }
     }
     if (r.note && !F.title.value.trim()) { $('#sug').innerHTML = `<p class="hint">${esc(r.note)} Du kan också skriva titeln.</p>`; return; }
-    if (r.guesses && !F.title.value.trim() && !picked) return guessSearch(r.guesses);
+    if (r.guesses && !F.title.value.trim() && !picked) return guessSearch(r.guesses, r.text);
     return;
   }
   if (d.del) return del(d.del);
@@ -491,7 +493,7 @@ document.addEventListener('click', async (e) => {
   }
   switch (d.act) {
     case 'buy': return buyPro(t);
-    case 'restore': { t.disabled = true; const v = await billing.restore(); setPro(v || grantPro); toast(v ? 'Fullversionen är återställd' : 'Hittade inget köp på det här Google-kontot'); return; }
+    case 'restore': { t.disabled = true; const v = await billing.restore(); setPro(v || grantPro || codeUnlocked()); toast(v ? 'Fullversionen är återställd' : 'Hittade inget köp på det här Google-kontot'); return; }
     case 'add': return formSheet({});
     case 'addwish': return formSheet({ wish: true });
     case 'close': return closeSheet();
@@ -545,6 +547,12 @@ document.addEventListener('submit', async (e) => {
       if (mode === 'link') { await db.linkEmail(email, pw); user = db.auth.currentUser; render(); toast('Klart! Samlingen är kopplad till ' + email); }
       else await db.login(email, pw, films, norm);
     } catch (x) { err.textContent = authMsg(x); }
+  }
+  if (F.id === 'codeForm') {
+    e.preventDefault();
+    if (await tryCode(F.code.value)) { grantPro = true; setPro(true); toast('Fullversionen är upplåst – obegränsat antal filmer'); }
+    else toast('Koden stämmer inte');
+    return;
   }
   if (F.id === 'impForm') {
     e.preventDefault();
@@ -612,5 +620,5 @@ db.watchUser(async (u, how) => {
     byId = new Map(list.map((f) => [f.id, f])); films = list; loaded = true; render();
     for (const f of list) queueEnrich(f);
   }, () => { loaded = true; render(); toast('Kunde inte läsa samlingen'); });
-  grantPro = await db.isPro(); setPro((await billing.checkPro()) || grantPro);
+  grantPro = (await db.isPro()) || codeUnlocked(); setPro((await billing.checkPro()) || grantPro);
 });

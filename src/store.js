@@ -26,6 +26,7 @@ export const clean = (f) => ({
   shelf: String(f.shelf || '').trim().slice(0, 40),
   note: String(f.note || '').slice(0, 500), added: f.added || Date.now(),
   cover: typeof f.cover === 'string' && f.cover.startsWith('data:image/jpeg;base64,') && f.cover.length < 150000 ? f.cover : null,
+  poster: typeof f.poster === 'string' && f.poster.startsWith('https://commons.wikimedia.org/wiki/Special:FilePath/') ? f.poster.slice(0, 400) : null,
   wd: f.wd || null, wdAt: f.wdAt || null, otitle: f.otitle ? String(f.otitle).slice(0, 300) : null,
   series: ref(f.series), studios: ref(f.studios), genres: ref(f.genres), directors: ref(f.directors), kinds: ref(f.kinds),
   cast: ref(f.cast, 10), writers: ref(f.writers), composers: ref(f.composers), langs: ref(f.langs), countries: ref(f.countries),

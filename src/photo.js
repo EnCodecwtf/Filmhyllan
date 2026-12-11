@@ -74,7 +74,7 @@ export async function takeCover(fromGallery = false) {
     // Med streckkod är det baksidan: använd inte som omslag, men läs koden
     const img = codes.length ? null : await shrink(src || Capacitor.convertFileSrc(path));
     const guesses = titleGuesses(text).slice(0, codes.length ? 2 : 5);
-    return { img, guesses, eans: codes, note: guesses.length ? '' : note };
+    return { img, guesses, text: text?.text || '', eans: codes, note: guesses.length ? '' : note };
   } catch (e) {
     if (/cancel/i.test(e?.message || '')) return null;
     throw e;
