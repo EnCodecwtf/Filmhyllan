@@ -66,7 +66,9 @@ export async function takeCover(fromGallery = false) {
     }
     const pic = await pickNative(fromGallery);
     if (!pic?.path) return null;
-    const { src, path } = pic;
+    const { src } = pic;
+    // Kameran ger en vanlig filsökväg; text- och streckkodsläsningen kräver file://
+    const path = /^[a-z]+:\/\//i.test(pic.path) ? pic.path : 'file://' + pic.path;
     let codes = [], text = null, note = '';
     try { codes = (await BarcodeScanner.readBarcodesFromImage({ path, formats: [BarcodeFormat.Ean13, BarcodeFormat.Ean8, BarcodeFormat.UpcA] })).barcodes.map((b) => b.rawValue).filter(Boolean); } catch { /* ingen kod */ }
     try { text = await TextRecognition.processImage({ path }); }
