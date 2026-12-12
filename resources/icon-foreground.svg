@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Filmhyllan – förgrund till den adaptiva ikonen (1024 x 1024, genomskinlig).
+     Motivet: tre filmfodral och en skiva på en hylla. Hålls inom den säkra
+     cirkeln (ca 626 px i mitten) så att inget klipps bort av telefonens ikonform. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <g transform="translate(512 512) scale(0.9) translate(-305 -318)">
+    <!-- Skivan (står på hyllan, bakom fodralen) -->
+    <defs>
+      <linearGradient id="skiva" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#eef0f4"/>
+        <stop offset="0.45" stop-color="#c3c7d0"/>
+        <stop offset="0.6" stop-color="#e2e5ea"/>
+        <stop offset="1" stop-color="#a9aebb"/>
+      </linearGradient>
+    </defs>
+    <circle cx="420" cy="330" r="170" fill="url(#skiva)"/>
+    <circle cx="420" cy="330" r="118" fill="none" stroke="#0d0e12" stroke-opacity="0.12" stroke-width="6"/>
+    <circle cx="420" cy="330" r="64" fill="#8f95a3"/>
+    <circle cx="420" cy="330" r="24" fill="#0d0e12"/>
+    <!-- Mörk kant runt fodralet framför skivan -->
+    <rect x="243" y="141" width="102" height="368" rx="13" fill="#0d0e12"/>
+    <!-- Fodralen -->
+    <rect x="60" y="170" width="84" height="330" rx="8" fill="#f1efe9"/>
+    <rect x="156" y="100" width="84" height="400" rx="8" fill="#ff5a4e"/>
+    <rect x="252" y="150" width="84" height="350" rx="8" fill="#dedad1"/>
+    <!-- Etiketter på ryggarna -->
+    <rect x="74" y="206" width="56" height="22" rx="4" fill="#0d0e12" opacity="0.85"/>
+    <rect x="170" y="136" width="56" height="22" rx="4" fill="#0d0e12" opacity="0.85"/>
+    <rect x="266" y="186" width="56" height="22" rx="4" fill="#0d0e12" opacity="0.85"/>
+    <!-- Hyllplanet -->
+    <rect x="40" y="500" width="530" height="36" rx="8" fill="#f1efe9"/>
+  </g>
+</svg>

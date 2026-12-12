@@ -70,13 +70,15 @@ export async function takeCover(fromGallery = false) {
     // Kameran ger en vanlig filsökväg; text- och streckkodsläsningen kräver file://
     const path = /^[a-z]+:\/\//i.test(pic.path) ? pic.path : 'file://' + pic.path;
     let codes = [], text = null, note = '';
-    try { codes = (await BarcodeScanner.readBarcodesFromImage({ path, formats: [BarcodeFormat.Ean13, BarcodeFormat.Ean8, BarcodeFormat.UpcA] })).barcodes.map((b) => b.rawValue).filter(Boolean); } catch { /* ingen kod */ }
+    let codeNote = '';
+    try { codes = (await BarcodeScanner.readBarcodesFromImage({ path, formats: [BarcodeFormat.Ean13, BarcodeFormat.Ean8, BarcodeFormat.UpcA] })).barcodes.map((b) => b.rawValue).filter(Boolean); }
+    catch (e) { if (/download|waiting|unavailable/i.test(e?.message || '')) codeNote = 'Telefonen hämtar streckkodsläsningen från Google – prova igen om en minut.'; }
     try { text = await TextRecognition.processImage({ path }); }
     catch (e) { note = /download/i.test(e?.message || '') ? 'Telefonen hämtar textläsningen från Google – prova igen om en minut.' : 'Kunde inte läsa texten: ' + (e?.message || e); }
     // Med streckkod är det baksidan: använd inte som omslag, men läs koden
     const img = codes.length ? null : await shrink(src || Capacitor.convertFileSrc(path));
     const guesses = titleGuesses(text).slice(0, codes.length ? 2 : 5);
-    return { img, guesses, text: text?.text || '', eans: codes, note: guesses.length ? '' : note };
+    return { img, guesses, text: text?.text || '', eans: codes, note: guesses.length ? '' : note || codeNote };
   } catch (e) {
     if (/cancel/i.test(e?.message || '')) return null;
     throw e;

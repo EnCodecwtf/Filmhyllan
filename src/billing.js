@@ -19,6 +19,8 @@ export async function checkPro() {
     const { isBillingSupported } = await NativePurchases.isBillingSupported();
     if (!isBillingSupported) return cachedPro();
     const { purchases } = await NativePurchases.getPurchases({ productType: PURCHASE_TYPE.INAPP });
+    // Köp som blev klara senare (t.ex. godkända av förälder) måste kvitteras, annars återbetalar Google dem
+    for (const p of purchases || []) if (p.productIdentifier === PRODUCT_ID && String(p.purchaseState) === '1' && p.isAcknowledged === false && p.purchaseToken) await NativePurchases.acknowledgePurchase({ purchaseToken: p.purchaseToken }).catch(() => {});
     const v = owns(purchases); remember(v); return v;
   } catch { return cachedPro(); }
 }
@@ -40,6 +42,7 @@ export async function buy() {
     remember(true); return 'ok';
   } catch (e) {
     if (e?.code === 'USER_CANCELED') return 'cancel';
+    if (e?.code === 'ITEM_ALREADY_OWNED') { remember(true); return 'ok'; }
     if (e?.code === 'PURCHASE_PENDING') return 'pending';
     if (e?.code === 'PRODUCT_NOT_FOUND' || e?.code === 'ITEM_UNAVAILABLE') return 'Fullversionen finns inte i butiken än.';
     return 'Köpet gick inte igenom. Försök igen senare.';

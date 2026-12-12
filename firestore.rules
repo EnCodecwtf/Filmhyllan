@@ -32,20 +32,23 @@ service cloud.firestore {
         && request.resource.data.title is string
         && request.resource.data.title.size() > 0 && request.resource.data.title.size() <= 300
         && request.resource.data.by == request.auth.uid
-        && request.resource.data.keys().size() <= 12;
+        && request.resource.data.keys().hasOnly(['title', 'year', 'format', 'imdb_id', 'wd', 'by', 'added'])
+        && (request.resource.data.year == null || request.resource.data.year is int)
+        && (request.resource.data.wd == null || request.resource.data.wd.matches('^Q[0-9]+$'))
+        && (request.resource.data.imdb_id == null || request.resource.data.imdb_id.matches('^tt[0-9]+$'));
     }
     // Gemensam handling per film och språk (från Wikipedia, ev. maskinöversatt).
-    // Alla inloggade läser och får lägga till ett NYTT språk, men ingen kan ändra
-    // eller ta bort det som redan finns.
-    function okPlots(p) { return p is map && p.keys().size() <= 30; }
-    match /movies/{wd} {
+    // En post per språk. Alla inloggade läser och får lägga till ett språk som saknas,
+    // men ingen kan ändra eller ta bort det som redan finns.
+    function okPlot(v) {
+      return v.keys().hasOnly(['text', 'isPlot', 'src', 'url', 'mt', 'at'])
+        && v.text is string && v.text.size() > 0 && v.text.size() <= 3000
+        && v.url is string && v.url.matches('^https://[a-z]{2,3}[.]wikipedia[.]org/wiki/.*');
+    }
+    match /movies/{wd}/plots/{lang} {
       allow read: if signedIn();
-      allow create: if signedIn() && wd.matches('^Q[0-9]+$')
-        && request.resource.data.keys().hasOnly(['plot']) && okPlots(request.resource.data.plot);
-      allow update: if signedIn()
-        && request.resource.data.keys().hasOnly(['plot']) && okPlots(request.resource.data.plot)
-        && request.resource.data.plot.diff(resource.data.plot).changedKeys().size() == 0
-        && request.resource.data.plot.diff(resource.data.plot).removedKeys().size() == 0;
+      allow create: if signedIn() && wd.matches('^Q[0-9]+$') && lang.matches('^[a-z]{2,3}$')
+        && okPlot(request.resource.data);
     }
   }
 }

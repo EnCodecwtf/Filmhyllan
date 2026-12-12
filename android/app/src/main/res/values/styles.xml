@@ -18,5 +18,7 @@
 
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
         <item name="android:background">@drawable/splash</item>
+        <!-- Android 12+ visar appikonen på den här färgen när appen startar (annars vit) -->
+        <item name="windowSplashScreenBackground">#0D0E12</item>
     </style>
 </resources>

@@ -68,12 +68,12 @@ export function phoneLang() {
 let LANG = 'sv';
 export const setLang = (l) => { LANG = !l || l === 'auto' ? phoneLang() : LANGS[l] ? l : 'sv'; };
 export const getLang = () => LANG;
-const label = (e, fb = '') => e?.labels?.[LANG]?.value || e?.labels?.mul?.value || e?.labels?.en?.value || e?.labels?.sv?.value || fb;
+const label = (e, fb = '') => e?.labels?.[LANG]?.value || (LANG === 'no' ? e?.labels?.nb?.value : '') || e?.labels?.mul?.value || e?.labels?.en?.value || e?.labels?.sv?.value || fb;
 
 async function entities(list, props = 'labels|descriptions|claims') {
   const out = {};
   for (let i = 0; i < list.length; i += 50) {
-    const d = await wd({ action: 'wbgetentities', ids: list.slice(i, i + 50).join('|'), props, languages: [...new Set([LANG, 'en', 'mul', 'sv'])].join('|'), sitefilter: 'svwiki|enwiki' });
+    const d = await wd({ action: 'wbgetentities', ids: list.slice(i, i + 50).join('|'), props, languages: [...new Set([LANG, ...(LANG === 'no' ? ['nb'] : []), 'en', 'mul', 'sv'])].join('|'), sitefilter: 'svwiki|enwiki' });
     Object.assign(out, d.entities || {});
   }
   return out;

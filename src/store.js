@@ -1,6 +1,6 @@
 // Firebase: konto och lagring. Samlingen sparas i telefonen och synkas i bakgrunden.
 import { initializeApp } from 'firebase/app';
-import { getAuth, connectAuthEmulator, onAuthStateChanged, signInAnonymously, signInWithEmailAndPassword, signOut, linkWithCredential, EmailAuthProvider } from 'firebase/auth';
+import { getAuth, connectAuthEmulator, onAuthStateChanged, signInAnonymously, signInWithEmailAndPassword, signOut, linkWithCredential, EmailAuthProvider, sendPasswordResetEmail, deleteUser } from 'firebase/auth';
 import { initializeFirestore, connectFirestoreEmulator, persistentLocalCache, collection, doc, onSnapshot, setDoc, updateDoc, deleteDoc, getDoc, getDocs, writeBatch } from 'firebase/firestore';
 
 // Saknas inställningarna visar appen ett meddelande i stället för att krascha
@@ -21,13 +21,13 @@ if (configured && import.meta.env.VITE_EMULATOR === '1') {
 const ref = (v, n = 8) => (Array.isArray(v) ? v.filter((x) => x && typeof x.id === 'string' && typeof x.l === 'string').slice(0, n).map((x) => ({ id: x.id.slice(0, 20), l: x.l.slice(0, 120) })) : []);
 // Exakt de fält som firestore.rules tillåter
 export const clean = (f) => ({
-  title: String(f.title).slice(0, 300), year: f.year || null, format: ['DVD', 'Blu-ray', 'UHD'].includes(f.format) ? f.format : 'DVD',
-  eans: (f.eans || []).slice(0, 20), imdb_id: f.imdb_id || null, ripped: !!f.ripped, wish: !!f.wish,
+  title: String(f.title).slice(0, 300), year: Number.isInteger(+f.year) && +f.year > 1880 && +f.year < 2100 ? +f.year : null, format: ['DVD', 'Blu-ray', 'UHD'].includes(f.format) ? f.format : 'DVD',
+  eans: (f.eans || []).filter((e) => /^\d{8,14}$/.test(e)).slice(0, 20), imdb_id: /^tt\d{5,10}$/.test(f.imdb_id || '') ? f.imdb_id : null, ripped: !!f.ripped, wish: !!f.wish,
   shelf: String(f.shelf || '').trim().slice(0, 40),
   note: String(f.note || '').slice(0, 500), added: f.added || Date.now(),
-  cover: typeof f.cover === 'string' && f.cover.startsWith('data:image/jpeg;base64,') && f.cover.length < 150000 ? f.cover : null,
+  cover: typeof f.cover === 'string' && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(f.cover) && f.cover.length < 150000 ? f.cover : null,
   poster: typeof f.poster === 'string' && f.poster.startsWith('https://commons.wikimedia.org/wiki/Special:FilePath/') ? f.poster.slice(0, 400) : null,
-  wd: f.wd || null, wdAt: f.wdAt || null, otitle: f.otitle ? String(f.otitle).slice(0, 300) : null,
+  wd: /^Q\d+$/.test(f.wd || '') ? f.wd : null, wdAt: f.wdAt || null, otitle: f.otitle ? String(f.otitle).slice(0, 300) : null,
   series: ref(f.series), studios: ref(f.studios), genres: ref(f.genres), directors: ref(f.directors), kinds: ref(f.kinds),
   cast: ref(f.cast, 10), writers: ref(f.writers), composers: ref(f.composers), langs: ref(f.langs), countries: ref(f.countries),
   runtime: Number.isInteger(f.runtime) && f.runtime > 0 && f.runtime < 1000 ? f.runtime : null,
@@ -60,6 +60,9 @@ export function watchUser(cb) {
     uid = u.uid; cb(u);
   });
 }
+// Kom nätet tillbaka utan att vi hunnit logga in: försök igen direkt
+export function retrySignIn() { if (configured && !auth.currentUser) signInAnonymously(auth).catch(() => {}); }
+if (typeof window !== 'undefined') window.addEventListener('online', retrySignIn);
 export function watchFilms(cb, onErr) {
   return onSnapshot(col(), (s) => cb(s.docs.map((d) => ({ ...fromDoc(d.data()), id: d.id }))), onErr);
 }
@@ -81,7 +84,8 @@ export async function catalogAdd(ean, f) {
   try {
     const r = doc(fs, 'catalog', ean);
     if ((await getDoc(r)).exists()) return;
-    await setDoc(r, { title: f.title, year: f.year || null, format: f.format, imdb_id: f.imdb_id || null, wd: f.wd || null, by: uid, added: Date.now() });
+    const c = clean(f);
+    await setDoc(r, { title: c.title, year: c.year, format: c.format, imdb_id: c.imdb_id, wd: c.wd, by: uid, added: Date.now() });
   } catch { /* finns redan eller offline */ }
 }
 
@@ -94,21 +98,31 @@ export async function login(email, pw, localFilms, norm) {
   if (!localFilms.length) return;
   const c = collection(fs, 'users', cred.user.uid, 'films');
   const have = new Set((await getDocs(c)).docs.map((d) => norm(d.data().title) + '|' + (d.data().year || '')));
-  const batch = writeBatch(fs);
-  for (const f of localFilms) if (!have.has(norm(f.title) + '|' + (f.year || ''))) batch.set(doc(c), toDoc(f));
-  await batch.commit();
+  // En skrivning per film: sparas lokalt direkt och skickas när nätet tillåter (ingen gräns för stora samlingar)
+  await Promise.all(localFilms.filter((f) => !have.has(norm(f.title) + '|' + (f.year || ''))).map((f) => setDoc(doc(c), toDoc(f)).catch(() => {})));
 }
 export const logout = () => signOut(auth);
+export const resetPassword = (email) => { auth.languageCode = 'sv'; return sendPasswordResetEmail(auth, email); };
+// Radera kontot och alla filmer (krav från Google Play). Gemensamma poster (streckkoder,
+// handlingar) innehåller inga personuppgifter och ligger kvar.
+export async function deleteAccount() {
+  const u = auth.currentUser; if (!u) return;
+  const snap = await getDocs(col());
+  for (let i = 0; i < snap.docs.length; i += 400) {
+    const b = writeBatch(fs); snap.docs.slice(i, i + 400).forEach((d) => b.delete(d.ref)); await b.commit();
+  }
+  await deleteUser(u);
+}
 
 // Gemensam handling per film (Wikidata-id) och språk. Den som först öppnar en film
 // hämtar (och vid behov översätter) handlingen och sparar den här, så att alla
 // andra användare får den direkt. Befintliga språk kan inte skrivas över.
 export async function sharedPlotGet(wd, lang) {
   if (!/^Q\d+$/.test(wd || '')) return null;
-  try { const d = await getDoc(doc(fs, 'movies', wd)); return d.exists() ? d.data().plot?.[lang] || null : null; } catch { return null; }
+  try { const d = await getDoc(doc(fs, 'movies', wd, 'plots', lang)); return d.exists() ? d.data() : null; } catch { return null; }
 }
 export async function sharedPlotPut(wd, lang, p) {
   if (!/^Q\d+$/.test(wd || '') || !p?.text) return;
   const v = { text: String(p.text).slice(0, 3000), isPlot: !!p.isPlot, src: p.lang, url: String(p.url || '').slice(0, 300), mt: !!p.mt, at: Date.now() };
-  try { await setDoc(doc(fs, 'movies', wd), { plot: { [lang]: v } }, { merge: true }); } catch { /* redan sparad av någon annan */ }
+  try { await setDoc(doc(fs, 'movies', wd, 'plots', lang), v); } catch { /* redan sparad av någon annan */ }
 }

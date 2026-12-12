@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Filmhyllan – enfärgad ikon för Android 13+ ("tematiserade ikoner"). Bara formen räknas:
+     telefonen färgar den själv. Etiketter, hål och mellanrum är utskurna (genomskinliga). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <mask id="skivmask" maskUnits="userSpaceOnUse" x="0" y="0" width="610" height="610">
+      <rect width="610" height="610" fill="#fff"/>
+      <circle cx="420" cy="330" r="24" fill="#000"/>
+      <circle cx="420" cy="330" r="64" fill="none" stroke="#000" stroke-width="10"/>
+      <rect x="243" y="141" width="102" height="368" rx="13" fill="#000"/>
+    </mask>
+    <mask id="fodralmask" maskUnits="userSpaceOnUse" x="0" y="0" width="610" height="610">
+      <rect width="610" height="610" fill="#fff"/>
+      <rect x="74" y="206" width="56" height="22" rx="4" fill="#000"/>
+      <rect x="170" y="136" width="56" height="22" rx="4" fill="#000"/>
+      <rect x="266" y="186" width="56" height="22" rx="4" fill="#000"/>
+    </mask>
+  </defs>
+  <g transform="translate(512 512) scale(0.9) translate(-305 -318)" fill="#fff">
+    <circle cx="420" cy="330" r="170" mask="url(#skivmask)"/>
+    <g mask="url(#fodralmask)">
+      <rect x="60" y="170" width="84" height="322" rx="8"/>
+      <rect x="156" y="100" width="84" height="392" rx="8"/>
+      <rect x="252" y="150" width="84" height="342" rx="8"/>
+    </g>
+    <rect x="40" y="502" width="530" height="34" rx="8"/>
+  </g>
+</svg>
